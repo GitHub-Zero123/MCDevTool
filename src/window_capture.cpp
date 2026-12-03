@@ -49,18 +49,23 @@ namespace MCDevTool::Style::Detail {
         // 在其内，驱动挂死时不能让 MCP 请求线程无限期阻塞。
         constexpr auto kWorkerTimeout = std::chrono::seconds(10);
 
-        // Win8.1+ PrintWindow 标志：直接从 DWM 合成表面回读客户区（支持 D3D/DXGI/OpenGL 与遮挡窗口），
-        // 不依赖 WinRT / WGC 每用户服务 CaptureService_<LUID>；PW_CLIENTONLY 让输出位图直接对齐客户区。
+        // Win8.1+ PrintWindow 标志：直接从 DWM 合成表面回读客户区（对 D3D/DXGI 合成窗口支持遮挡与静态帧，
+        // 传统 WGL OpenGL 窗口在无新帧时可能回退到 GDI 背景重绘），不依赖 WinRT / WGC 每用户服务
+        // CaptureService_<LUID>；PW_CLIENTONLY 让输出位图直接对齐客户区。
         constexpr UINT kPrintWindowClientFullContent = PW_CLIENTONLY | 0x00000002u;
 
-        bool isWgcUnavailableError(HRESULT hr) noexcept {
+        // 环境级 WGC 不可用：服务缺失/禁用或 WinRT 类未注册，同一进程内后续捕获无需重复尝试 WGC。
+        bool isWgcEnvironmentUnavailableError(HRESULT hr) noexcept {
             return hr == HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST)
                 || hr == HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED)
                 || hr == HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE)
                 || hr == CLASS_E_CLASSNOTAVAILABLE
-                || hr == REGDB_E_CLASSNOTREG
-                || hr == E_NOINTERFACE
-                || hr == E_NOTIMPL;
+                || hr == REGDB_E_CLASSNOTREG;
+        }
+
+        // 本次捕获 WGC 不可用：含环境级缺失以及接口/能力不支持（后者仅单次降级，不污染进程级状态）。
+        bool isWgcUnavailableError(HRESULT hr) noexcept {
+            return isWgcEnvironmentUnavailableError(hr) || hr == E_NOINTERFACE || hr == E_NOTIMPL;
         }
 
         struct ScopedReleaseDc {
@@ -548,8 +553,10 @@ namespace MCDevTool::Style::Detail {
             if (IsIconic(hwnd)) {
                 return std::unexpected{CaptureError::WindowMinimized};
             }
-            const auto runFallback = [&]() -> CaptureResult {
-                wgcUnavailable.store(true, std::memory_order_release);
+            const auto runFallback = [&](bool rememberProcessWide) -> CaptureResult {
+                if (rememberProcessWide) {
+                    wgcUnavailable.store(true, std::memory_order_release);
+                }
                 if (deferFallbackToCaller) {
                     fallbackDeferred = true;
                     return std::unexpected{CaptureError::Failed};
@@ -557,7 +564,7 @@ namespace MCDevTool::Style::Detail {
                 return captureWithPrintWindow(hwnd, options);
             };
             if (wgcUnavailable.load(std::memory_order_acquire)) {
-                return runFallback();
+                return runFallback(false);
             }
 
             bool wgcSupported = false;
@@ -565,12 +572,12 @@ namespace MCDevTool::Style::Detail {
                 wgcSupported = GraphicsCaptureSession::IsSupported();
             } catch (const winrt::hresult_error& error) {
                 if (isWgcUnavailableError(error.code())) {
-                    return runFallback();
+                    return runFallback(isWgcEnvironmentUnavailableError(error.code()));
                 }
                 throw;
             }
             if (!wgcSupported) {
-                return runFallback();
+                return runFallback(true);
             }
 
             winrt::com_ptr<IGraphicsCaptureItemInterop> interop;
@@ -578,7 +585,7 @@ namespace MCDevTool::Style::Detail {
                 interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
             } catch (const winrt::hresult_error& error) {
                 if (isWgcUnavailableError(error.code())) {
-                    return runFallback();
+                    return runFallback(isWgcEnvironmentUnavailableError(error.code()));
                 }
                 throw;
             }
@@ -588,12 +595,24 @@ namespace MCDevTool::Style::Detail {
                 interop->CreateForWindow(hwnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item));
             if (FAILED(itemHr)) {
                 if (isWgcUnavailableError(itemHr)) {
-                    return runFallback();
+                    return runFallback(isWgcEnvironmentUnavailableError(itemHr));
                 }
                 winrt::throw_hresult(itemHr);
             }
             auto poolSize = item.Size();
             if (poolSize.Width <= 0 || poolSize.Height <= 0) {
+                if (!IsWindow(hwnd)) {
+                    return std::unexpected{CaptureError::WindowNotFound};
+                }
+                if (IsIconic(hwnd)) {
+                    return std::unexpected{CaptureError::WindowMinimized};
+                }
+                RECT client{};
+                if (GetClientRect(hwnd, &client) && client.right > 0 && client.bottom > 0) {
+                    // 非活动/隔离桌面下 IsSupported() 与 CreateForWindow() 可能均成功，但 WGC 返回 0x0；
+                    // 窗口客户区有效时单次降级到 PrintWindow，不污染进程级 mWgcUnavailable 标志。
+                    return runFallback(false);
+                }
                 return std::unexpected{CaptureError::Failed};
             }
 
@@ -634,19 +653,40 @@ namespace MCDevTool::Style::Detail {
             );
             auto captureDevice = inspectable.as<IDirect3DDevice>();
 
-            // 捕获线程是常驻 MTA，调用方无需提供 DispatcherQueue 或消息循环。
-            CaptureResource<Direct3D11CaptureFramePool> pool{Direct3D11CaptureFramePool::CreateFreeThreaded(
-                captureDevice,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                poolSize
-            )};
-            CaptureResource<GraphicsCaptureSession>     session{pool.value.CreateCaptureSession(item)};
+            CaptureResource<Direct3D11CaptureFramePool> pool;
+            CaptureResource<GraphicsCaptureSession>     session;
+            try {
+                // 捕获线程是常驻 MTA，调用方无需提供 DispatcherQueue 或消息循环。
+                pool.value = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                    captureDevice,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    poolSize
+                );
+                session.value = pool.value.CreateCaptureSession(item);
 
-            // 保留系统指针。游戏在背包、菜单和 F11 触屏模拟下用的就是系统光标，去掉它会让
-            // 截图看不出指针位置，也和 mc_input 真正移动过的光标对不上。WGC 默认即包含
-            // 光标，因此不再按 IGraphicsCaptureSession2 做版本分支。
-            session.value.StartCapture();
+                // 保留系统指针。游戏在背包、菜单和 F11 触屏模拟下用的就是系统光标，去掉它会让
+                // 截图看不出指针位置，也和 mc_input 真正移动过的光标对不上。WGC 默认即包含
+                // 光标，因此不再按 IGraphicsCaptureSession2 做版本分支。
+                session.value.StartCapture();
+            } catch (const winrt::hresult_error& error) {
+                if (isWgcUnavailableError(error.code())) {
+                    if (session.value) {
+                        try {
+                            session.value.Close();
+                        } catch (...) {}
+                        session.value = nullptr;
+                    }
+                    if (pool.value) {
+                        try {
+                            pool.value.Close();
+                        } catch (...) {}
+                        pool.value = nullptr;
+                    }
+                    return runFallback(isWgcEnvironmentUnavailableError(error.code()));
+                }
+                throw;
+            }
 
             auto       factory        = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
             const auto start          = std::chrono::steady_clock::now();
@@ -809,8 +849,15 @@ namespace MCDevTool::Style::Detail {
                     CaptureResult result           = std::unexpected{
                         ready ? CaptureError::Failed : CaptureError::CaptureUnavailable
                     };
-                    if (ready) {
-                        try {
+                    try {
+                        if (!ready) {
+                            mWgcUnavailable.store(true, std::memory_order_release);
+                            if (request->deferFallbackToCaller) {
+                                fallbackDeferred = true;
+                            } else {
+                                result = captureWithPrintWindow(request->hwnd, request->options);
+                            }
+                        } else {
                             result = request->forceFallback
                                 ? captureWithPrintWindow(request->hwnd, request->options)
                                 : captureOnWorker(
@@ -820,13 +867,13 @@ namespace MCDevTool::Style::Detail {
                                       request->deferFallbackToCaller,
                                       fallbackDeferred
                                   );
-                        } catch (const winrt::hresult_error& error) {
-                            // 服务缺失或组件不可用时不要误报为临时设备丢失。
-                            if (isWgcUnavailableError(error.code())) {
-                                result = std::unexpected{CaptureError::CaptureUnavailable};
-                            }
-                        } catch (const std::exception&) {}
-                    }
+                        }
+                    } catch (const winrt::hresult_error& error) {
+                        // 服务缺失或组件不可用时不要误报为临时设备丢失。
+                        if (isWgcUnavailableError(error.code())) {
+                            result = std::unexpected{CaptureError::CaptureUnavailable};
+                        }
+                    } catch (const std::exception&) {}
                     {
                         std::lock_guard lock{mMutex};
                         request->fallbackDeferred = fallbackDeferred;

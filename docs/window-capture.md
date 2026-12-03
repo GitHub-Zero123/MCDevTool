@@ -3,7 +3,7 @@
 `Style::captureMinecraftWindowJpeg(pid, options)` 优先使用 Windows.Graphics.Capture（WGC）按 HWND 捕获窗口，通过 D3D11 读回客户区像素，再使用 WIC 缩放、编码 JPEG。返回 `std::expected<std::vector<uint8_t>, CaptureError>`。
 
 - 默认优先使用 WGC，正常桌面登录会话下不调用 `PrintWindow`、`BitBlt`，不要求游戏响应 GDI 绘制消息。
-- 在次级交互登录账户（例如 RunAs / 隔离桌面账户，系统不会为其创建每用户服务 `CaptureService_<LUID>`，`IsSupported()` / `CreateForWindow()` 抛 `0x80070424`）或 WGC 不可用的环境里，自动降级为 `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` 从 DWM 合成表面直接回读客户区，并叠加系统指针；同一进程内记住 WGC 不可用状态避免重复触发 WinRT 异常。当 WGC 与降级通道均不可用时返回 `CaptureUnavailable`，不再误报 `Failed`。
+- 在次级交互登录账户（例如 RunAs / 隔离桌面账户，系统不会为其创建每用户服务 `CaptureService_<LUID>`，`IsSupported()` / `CreateForWindow()` 抛 `0x80070424`）、隔离桌面（`item.Size()` 返回 `0x0`）或 WGC 不可用的环境里，自动降级为 `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` 从 DWM 合成表面直接回读客户区，并叠加系统指针；同一进程内仅对环境级 WGC 不可用状态做缓存，避免重复触发 WinRT 异常。该降级通道对使用 D3D / DXGI 合成表面的窗口（如 Minecraft Bedrock）支持遮挡与静态帧回读；对传统 WGL OpenGL 等未提交独立 DWM 合成表面的窗口，在无新帧重绘时可能退化为窗口背景色。当 WGC 与降级通道均不可用时返回 `CaptureUnavailable`，不再误报 `Failed`。
 - 支持窗口被其他窗口遮挡；不会主动置顶、激活或恢复游戏窗口。
 - 按物理像素裁剪客户区，排除标题栏和边框，与点击接口的客户区坐标保持一致。
 - 保持宽高比，高度上限由 `CaptureOptions::maxHeight` 决定（默认 480），小窗口不放大，JPEG 质量为 75%。
@@ -14,7 +14,7 @@
 - 捕获线程的 MTA 只初始化一次、永不注销，WGC 的实现 DLL 因此不会在系统后台任务仍在运行时被卸载（旧实现在该场景下以 `0xC0000005` 退出）。帧、会话和设备仍按每次请求正常释放。首次捕获时还会用 `GET_MODULE_HANDLE_EX_FLAG_PIN` 固定工厂所在模块，作为同类崩溃的兜底。
 - 不做任何"等游戏画出新一帧"的延迟。取一帧只反映调用时刻的窗口内容，宿主无从知道游戏是否已消费某次输入；需要画面反映操作结果时由调用方显式等待（`mc_input` 的 `wait` 步骤）。
 - 内容大于帧池时重建帧池；小于帧池时纹理依然够用，直接按 `ContentSize` 裁剪，不丢帧。
-- 取帧最多等待 3 秒。前 500ms 只接受几何与帧尺寸完全匹配（容差 1 像素）的帧（实测首帧 20ms 内到达，干净的一帧真要来就是几帧的事，窗口开长了只会让系统性对不上的环境每张图都白等）；之后转入兜底：按比例把客户区映射到帧上，拿不到 DWM 几何信息就返回整帧。窗口不存在、最小化、捕获不可用或始终没有帧时返回 `std::nullopt`。
+- 取帧最多等待 3 秒。前 500ms 只接受几何与帧尺寸完全匹配（容差 1 像素）的帧（实测首帧 20ms 内到达，干净的一帧真要来就是几帧的事，窗口开长了只会让系统性对不上的环境每张图都白等）；之后转入兜底：按比例把客户区映射到帧上，拿不到 DWM 几何信息就返回整帧。窗口不存在、最小化、捕获不可用或始终没有帧时返回对应的 `CaptureError`。
 - 调用方等待捕获线程的上限为 10 秒。取帧循环自带时限，但 WinRT 激活和 D3D 设备创建不在其内，驱动挂死时不能让调用线程无限期阻塞。请求在这条线程上串行执行。
 - 当前输出为 SDR JPEG，未实现 HDR 色调映射。
 

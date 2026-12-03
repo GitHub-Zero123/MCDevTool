@@ -5,6 +5,7 @@
 #include <dxgi1_2.h>
 #include <gl/GL.h>
 #include <wincodec.h>
+#include <windows.graphics.capture.interop.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 
@@ -919,6 +920,30 @@ namespace {
         );
         std::cout << "PASS: [fallback] minimized / invalid HWND / invalid region\n";
     }
+
+    bool probeWgcAvailableForWindow(HWND hwnd) {
+        try {
+            if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
+                return false;
+            }
+            auto interop = winrt::get_activation_factory<
+                winrt::Windows::Graphics::Capture::GraphicsCaptureItem,
+                IGraphicsCaptureItemInterop>();
+            winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
+            if (FAILED(interop->CreateForWindow(
+                    hwnd,
+                    winrt::guid_of<winrt::Windows::Graphics::Capture::GraphicsCaptureItem>(),
+                    winrt::put_abi(item)
+                ))
+                || !item) {
+                return false;
+            }
+            const auto size = item.Size();
+            return size.Width > 0 && size.Height > 0;
+        } catch (const winrt::hresult_error&) {
+            return false;
+        }
+    }
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -960,65 +985,94 @@ int main(int argc, char* argv[]) {
             }
         }
         if (!fallbackOnly) {
-            OpenGlWindow window;
-            window.create();
-            for (int i = 0; i < 3; ++i) {
-                window.render();
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            }
+            bool ranWgcSuite = false;
             if (wgcAvailable) {
-                verifyCaptureWithoutCallerCom(window);
-                captureAndVerify(window, 640, 480, "OpenGL SwapBuffers / 480p / client crop");
+                OpenGlWindow window;
+                window.create();
+                for (int i = 0; i < 3; ++i) {
+                    window.render();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                }
+                if (probeWgcAvailableForWindow(window.hwnd)) {
+                    ranWgcSuite = true;
+                    verifyCaptureWithoutCallerCom(window);
+                    captureAndVerify(window, 640, 480, "OpenGL SwapBuffers / 480p / client crop");
 
-                Occluder cover;
-                cover.hwnd = CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                    L"STATIC",
-                    L"WGC test occluder",
-                    WS_POPUP | WS_VISIBLE | SS_WHITERECT,
-                    50,
-                    50,
-                    1000,
-                    850,
-                    nullptr,
-                    nullptr,
-                    GetModuleHandleW(nullptr),
-                    nullptr
-                );
-                require(cover.hwnd != nullptr, "Create occluder failed");
-                UpdateWindow(cover.hwnd);
-                captureAndVerify(window, 640, 480, "fully occluded OpenGL window");
-                captureAndVerify(window, 640, 480, "repeated capture / resource cleanup");
-                captureAndVerify(window, 640, 360, "resize during capture / no upscaling", true);
-                captureDuringContinuousResize(window);
-                captureRegionsAndLimits(window);
-                captureAfterHidingTitleBar(window);
-                captureWithLayeredOpacity(window);
+                    Occluder cover;
+                    cover.hwnd = CreateWindowExW(
+                        WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                        L"STATIC",
+                        L"WGC test occluder",
+                        WS_POPUP | WS_VISIBLE | SS_WHITERECT,
+                        50,
+                        50,
+                        1000,
+                        850,
+                        nullptr,
+                        nullptr,
+                        GetModuleHandleW(nullptr),
+                        nullptr
+                    );
+                    require(cover.hwnd != nullptr, "Create occluder failed");
+                    UpdateWindow(cover.hwnd);
+                    captureAndVerify(window, 640, 480, "fully occluded OpenGL window");
+                    captureAndVerify(window, 640, 480, "repeated capture / resource cleanup");
+                    captureAndVerify(window, 640, 360, "resize during capture / no upscaling", true);
+                    captureDuringContinuousResize(window);
+                    captureRegionsAndLimits(window);
+                    captureAfterHidingTitleBar(window);
+                    captureWithLayeredOpacity(window);
 
-                SetWindowLongW(window.hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-                window.resize(400, 300);
-                captureAndVerify(window, 400, 300, "borderless window");
+                    SetWindowLongW(window.hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+                    window.resize(400, 300);
+                    captureAndVerify(window, 400, 300, "borderless window");
 
-                ShowWindow(window.hwnd, SW_MINIMIZE);
-                const auto minimized =
-                    MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(GetCurrentProcessId()));
-                require(
-                    !minimized.has_value() && minimized.error() == MCDevTool::Style::CaptureError::WindowMinimized,
-                    "Minimized window must report WindowMinimized"
-                );
-                const auto missing = MCDevTool::Style::captureMinecraftWindowJpeg(-1);
-                require(
-                    !missing.has_value() && missing.error() == MCDevTool::Style::CaptureError::WindowNotFound,
-                    "Unknown PID must report WindowNotFound"
-                );
-                std::cout << "PASS: minimized / unknown PID report distinct reasons\n";
-            } else {
-                std::cout << "INFO: WGC unavailable in this session; verifying automatic fallback via public API\n";
-                auto autoFallback =
-                    MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(GetCurrentProcessId()));
+                    ShowWindow(window.hwnd, SW_MINIMIZE);
+                    const auto minimized =
+                        MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(GetCurrentProcessId()));
+                    require(
+                        !minimized.has_value() && minimized.error() == MCDevTool::Style::CaptureError::WindowMinimized,
+                        "Minimized window must report WindowMinimized"
+                    );
+                    const auto missing = MCDevTool::Style::captureMinecraftWindowJpeg(-1);
+                    require(
+                        !missing.has_value() && missing.error() == MCDevTool::Style::CaptureError::WindowNotFound,
+                        "Unknown PID must report WindowNotFound"
+                    );
+                    std::cout << "PASS: minimized / unknown PID report distinct reasons\n";
+                }
+            }
+            if (!ranWgcSuite) {
+                std::cout << "INFO: WGC unavailable in this session/desktop; verifying automatic fallback via public API\n";
+                // PrintWindow(PW_RENDERFULLCONTENT) 依赖 DWM 合成表面，使用与 Minecraft Bedrock 一致的
+                // D3D11 DXGI FLIP_DISCARD 窗口验证公开 API 的自动降级（避开传统 WGL 静止帧回退背景色的问题）。
+                D3D11Window d3dWindow;
+                d3dWindow.create();
+                d3dWindow.resize(800, 600);
+                for (int i = 0; i < 4; ++i) {
+                    d3dWindow.render();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                }
+
+                auto future = std::async(std::launch::async, [] {
+                    return MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(GetCurrentProcessId()));
+                });
+                while (future.wait_for(std::chrono::milliseconds(16)) != std::future_status::ready) {
+                    d3dWindow.render();
+                }
+                auto autoFallback = future.get();
                 require(autoFallback.has_value() && !autoFallback->empty(), "Automatic fallback returned no image");
                 verifyJpeg(*autoFallback, 640, 480);
-                std::cout << "PASS: automatic fallback via public API\n";
+
+                // 同线程静态帧调用：验证 deferFallbackToCaller 防死锁与静态帧回读。
+                auto sameThreadFallback =
+                    MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(GetCurrentProcessId()));
+                require(
+                    sameThreadFallback.has_value() && !sameThreadFallback->empty(),
+                    "Same-thread automatic fallback returned no image"
+                );
+                verifyJpeg(*sameThreadFallback, 640, 480);
+                std::cout << "PASS: automatic fallback via public API (async + same-thread static frame)\n";
             }
         }
 
