@@ -10,5 +10,7 @@
 
 namespace MCDevTool::Style::Detail {
     std::expected<std::vector<uint8_t>, CaptureError> captureWindowJpeg(HWND hwnd, CaptureOptions options = {});
+    std::expected<std::vector<uint8_t>, CaptureError>
+    captureWindowJpegFallback(HWND hwnd, CaptureOptions options = {});
 }
 #endif

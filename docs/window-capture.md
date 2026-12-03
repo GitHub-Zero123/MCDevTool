@@ -1,8 +1,9 @@
 # Minecraft 窗口截图
 
-`Style::captureMinecraftWindowJpeg(pid, options)` 使用 Windows.Graphics.Capture（WGC）按 HWND 捕获窗口，通过 D3D11 读回客户区像素，再使用 WIC 缩放、编码 JPEG。返回 `std::expected<std::vector<uint8_t>, CaptureError>`。
+`Style::captureMinecraftWindowJpeg(pid, options)` 优先使用 Windows.Graphics.Capture（WGC）按 HWND 捕获窗口，通过 D3D11 读回客户区像素，再使用 WIC 缩放、编码 JPEG。返回 `std::expected<std::vector<uint8_t>, CaptureError>`。
 
-- 仅使用 WGC，不调用 `PrintWindow`、`BitBlt`，不要求游戏响应 GDI 绘制消息。
+- 默认优先使用 WGC，正常桌面登录会话下不调用 `PrintWindow`、`BitBlt`，不要求游戏响应 GDI 绘制消息。
+- 在次级交互登录账户（例如 RunAs / 隔离桌面账户，系统不会为其创建每用户服务 `CaptureService_<LUID>`，`IsSupported()` / `CreateForWindow()` 抛 `0x80070424`）或 WGC 不可用的环境里，自动降级为 `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` 从 DWM 合成表面直接回读客户区，并叠加系统指针；同一进程内记住 WGC 不可用状态避免重复触发 WinRT 异常。当 WGC 与降级通道均不可用时返回 `CaptureUnavailable`，不再误报 `Failed`。
 - 支持窗口被其他窗口遮挡；不会主动置顶、激活或恢复游戏窗口。
 - 按物理像素裁剪客户区，排除标题栏和边框，与点击接口的客户区坐标保持一致。
 - 保持宽高比，高度上限由 `CaptureOptions::maxHeight` 决定（默认 480），小窗口不放大，JPEG 质量为 75%。

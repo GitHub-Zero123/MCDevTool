@@ -1,21 +1,23 @@
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <functional>
 #include <vector>
 #include <filesystem>
 #include <fstream>
 #include <mcdevtool.h>
+#include "../src/window_capture.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-// 定义搜索Minecraft窗口PID的函数 标题包含 L"Minecraft"  返回PID
-static int findMinecraftWindowPid() {
+// 定义搜索Minecraft窗口句柄的函数 标题包含 L"Minecraft"
+static HWND findMinecraftWindowHwnd() {
     struct Context {
-        DWORD pid;
-    } ctx{0};
+        HWND hwnd;
+    } ctx{nullptr};
 
     EnumWindows(
         [](HWND hwnd, LPARAM lParam) -> BOOL {
@@ -32,35 +34,47 @@ static int findMinecraftWindowPid() {
             std::wstring title = buf;
             if (title.find(L"Minecraft") == std::wstring::npos) return TRUE;
 
-            // 获取PID
-            DWORD winPid = 0;
-            GetWindowThreadProcessId(hwnd, &winPid);
-            ctx.pid = winPid;
+            ctx.hwnd = hwnd;
             return FALSE; // 找到了就停止枚举
         },
         (LPARAM)&ctx
     );
 
-    return static_cast<int>(ctx.pid); // 0表示未找到
+    return ctx.hwnd;
 }
 
 int main(int argc, char* argv[]) {
     SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
 
-    auto pid = findMinecraftWindowPid();
-    if (pid == 0) {
+    bool                  useFallback = false;
+    std::filesystem::path outPut      = "capture.jpg";
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--fallback") {
+            useFallback = true;
+        } else {
+            outPut = arg;
+        }
+    }
+
+    HWND hwnd = findMinecraftWindowHwnd();
+    if (!hwnd) {
         std::cerr << "Minecraft window not found." << std::endl;
         return 1;
     }
-    auto data = MCDevTool::Style::captureMinecraftWindowJpeg(pid);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+
+    auto data = useFallback
+        ? MCDevTool::Style::Detail::captureWindowJpegFallback(hwnd)
+        : MCDevTool::Style::captureMinecraftWindowJpeg(static_cast<int>(pid));
     if (!data.has_value()) {
         std::cerr << "Failed to capture Minecraft window: " << MCDevTool::Style::describeCaptureError(data.error())
                   << std::endl;
         return 1;
     }
-    const std::filesystem::path outPut = argc > 1 ? argv[1] : "capture.jpg";
-    std::ofstream               file(outPut, std::ios::binary);
+    std::ofstream file(outPut, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "Failed to open output file: " << outPut << std::endl;
         return 1;

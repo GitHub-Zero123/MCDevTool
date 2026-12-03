@@ -4,6 +4,7 @@
 #include "window_capture.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -47,6 +48,81 @@ namespace MCDevTool::Style::Detail {
         // 调用方等待捕获线程的上限。取帧循环自带时限，但 WinRT 激活和 D3D 设备创建不
         // 在其内，驱动挂死时不能让 MCP 请求线程无限期阻塞。
         constexpr auto kWorkerTimeout = std::chrono::seconds(10);
+
+        // Win8.1+ PrintWindow 标志：直接从 DWM 合成表面回读客户区（支持 D3D/DXGI/OpenGL 与遮挡窗口），
+        // 不依赖 WinRT / WGC 每用户服务 CaptureService_<LUID>；PW_CLIENTONLY 让输出位图直接对齐客户区。
+        constexpr UINT kPrintWindowClientFullContent = PW_CLIENTONLY | 0x00000002u;
+
+        bool isWgcUnavailableError(HRESULT hr) noexcept {
+            return hr == HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST)
+                || hr == HRESULT_FROM_WIN32(ERROR_SERVICE_DISABLED)
+                || hr == HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE)
+                || hr == CLASS_E_CLASSNOTAVAILABLE
+                || hr == REGDB_E_CLASSNOTREG
+                || hr == E_NOINTERFACE
+                || hr == E_NOTIMPL;
+        }
+
+        struct ScopedReleaseDc {
+            HWND hwnd = nullptr;
+            HDC  dc   = nullptr;
+            ~ScopedReleaseDc() {
+                if (dc) {
+                    ReleaseDC(hwnd, dc);
+                }
+            }
+        };
+
+        struct ScopedMemoryDc {
+            HDC dc = nullptr;
+            ~ScopedMemoryDc() {
+                if (dc) {
+                    DeleteDC(dc);
+                }
+            }
+        };
+
+        struct ScopedGdiObject {
+            HGDIOBJ object = nullptr;
+            ~ScopedGdiObject() {
+                if (object) {
+                    DeleteObject(object);
+                }
+            }
+        };
+
+        struct ScopedSelectObject {
+            HDC     dc       = nullptr;
+            HGDIOBJ previous = nullptr;
+            ~ScopedSelectObject() {
+                if (dc && previous) {
+                    SelectObject(dc, previous);
+                }
+            }
+        };
+
+        void drawCursorOnClientDc(HDC memDc, POINT clientOrigin, LONG clientWidth, LONG clientHeight) {
+            CURSORINFO cursor{};
+            cursor.cbSize = sizeof(cursor);
+            if (!GetCursorInfo(&cursor) || (cursor.flags & CURSOR_SHOWING) == 0 || cursor.hCursor == nullptr) {
+                return;
+            }
+            if (cursor.ptScreenPos.x < clientOrigin.x || cursor.ptScreenPos.x >= clientOrigin.x + clientWidth
+                || cursor.ptScreenPos.y < clientOrigin.y || cursor.ptScreenPos.y >= clientOrigin.y + clientHeight) {
+                return;
+            }
+            ICONINFO icon{};
+            if (!GetIconInfo(cursor.hCursor, &icon)) {
+                return;
+            }
+            ScopedGdiObject mask{icon.hbmMask};
+            ScopedGdiObject color{icon.hbmColor};
+            const int       drawX =
+                static_cast<int>(cursor.ptScreenPos.x - clientOrigin.x - static_cast<LONG>(icon.xHotspot));
+            const int drawY =
+                static_cast<int>(cursor.ptScreenPos.y - clientOrigin.y - static_cast<LONG>(icon.yHotspot));
+            DrawIconEx(memDc, drawX, drawY, cursor.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+        }
 
         using CaptureResult = std::expected<std::vector<uint8_t>, CaptureError>;
 
@@ -336,7 +412,135 @@ namespace MCDevTool::Style::Detail {
             return result;
         }
 
-        CaptureResult captureOnWorker(HWND hwnd, CaptureOptions options) {
+        struct ScopedComInit {
+            bool shouldUninit = false;
+            ScopedComInit() {
+                const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                shouldUninit     = SUCCEEDED(hr);
+            }
+            ~ScopedComInit() {
+                if (shouldUninit) {
+                    CoUninitialize();
+                }
+            }
+        };
+
+        bool isOwnedByCurrentThread(HWND hwnd) noexcept {
+            return hwnd != nullptr && GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId();
+        }
+
+        CaptureResult captureWithPrintWindow(HWND hwnd, CaptureOptions options) {
+            DpiContext    dpi;
+            ScopedComInit com;
+            if (!IsWindow(hwnd)) {
+                return std::unexpected{CaptureError::WindowNotFound};
+            }
+            if (IsIconic(hwnd)) {
+                return std::unexpected{CaptureError::WindowMinimized};
+            }
+
+            RECT  clientRect{};
+            POINT clientOrigin{};
+            if (!GetClientRect(hwnd, &clientRect) || !ClientToScreen(hwnd, &clientOrigin)) {
+                if (!IsWindow(hwnd)) {
+                    return std::unexpected{CaptureError::WindowNotFound};
+                }
+                return std::unexpected{CaptureError::Failed};
+            }
+
+            const LONG clientWidth  = clientRect.right;
+            const LONG clientHeight = clientRect.bottom;
+            if (clientWidth <= 0 || clientHeight <= 0) {
+                if (!IsWindow(hwnd)) {
+                    return std::unexpected{CaptureError::WindowNotFound};
+                }
+                if (IsIconic(hwnd)) {
+                    return std::unexpected{CaptureError::WindowMinimized};
+                }
+                return std::unexpected{CaptureError::Failed};
+            }
+
+            const RECT clientBounds{0, 0, clientWidth, clientHeight};
+            const auto crop = applyRegion(clientBounds, options.region);
+            if (!crop) {
+                return std::unexpected{CaptureError::InvalidRegion};
+            }
+
+            const uint64_t stride64   = static_cast<uint64_t>(clientWidth) * 4u;
+            const uint64_t totalBytes = stride64 * static_cast<uint64_t>(clientHeight);
+            if (stride64 == 0 || totalBytes == 0 || totalBytes > std::numeric_limits<UINT>::max()) {
+                return std::unexpected{CaptureError::Failed};
+            }
+
+            ScopedReleaseDc screenDc{nullptr, GetDC(nullptr)};
+            if (!screenDc.dc) {
+                return std::unexpected{CaptureError::CaptureUnavailable};
+            }
+            ScopedMemoryDc memDc{CreateCompatibleDC(screenDc.dc)};
+            if (!memDc.dc) {
+                return std::unexpected{CaptureError::Failed};
+            }
+
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth       = clientWidth;
+            bmi.bmiHeader.biHeight      = -clientHeight; // 顶行向下，像素布局与 WIC 内存位图一致。
+            bmi.bmiHeader.biPlanes      = 1;
+            bmi.bmiHeader.biBitCount    = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            void*           dibBits = nullptr;
+            ScopedGdiObject dib{CreateDIBSection(memDc.dc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0)};
+            if (!dib.object || !dibBits) {
+                return std::unexpected{CaptureError::Failed};
+            }
+            ScopedSelectObject selected{memDc.dc, SelectObject(memDc.dc, dib.object)};
+            if (!selected.previous) {
+                return std::unexpected{CaptureError::Failed};
+            }
+
+            if (!PrintWindow(hwnd, memDc.dc, kPrintWindowClientFullContent)) {
+                if (!IsWindow(hwnd)) {
+                    return std::unexpected{CaptureError::WindowNotFound};
+                }
+                if (IsIconic(hwnd)) {
+                    return std::unexpected{CaptureError::WindowMinimized};
+                }
+                return std::unexpected{CaptureError::CaptureUnavailable};
+            }
+
+            drawCursorOnClientDc(memDc.dc, clientOrigin, clientWidth, clientHeight);
+            GdiFlush();
+
+            const UINT     stride        = static_cast<UINT>(stride64);
+            const UINT     cropWidth     = static_cast<UINT>(crop->right - crop->left);
+            const UINT     cropHeight    = static_cast<UINT>(crop->bottom - crop->top);
+            const uint64_t startOffset   = static_cast<uint64_t>(crop->top) * stride + static_cast<uint64_t>(crop->left) * 4u;
+            const uint64_t remainingSize = totalBytes - startOffset;
+            auto*          startPtr      = static_cast<BYTE*>(dibBits) + startOffset;
+
+            auto                       factory = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+            winrt::com_ptr<IWICBitmap> bitmap;
+            // PrintWindow / DrawIconEx 产出的 32bpp DIB 中高字节可能是 0，按 32bppBGR 忽略 alpha。
+            winrt::check_hresult(factory->CreateBitmapFromMemory(
+                cropWidth,
+                cropHeight,
+                GUID_WICPixelFormat32bppBGR,
+                stride,
+                static_cast<UINT>(remainingSize),
+                startPtr,
+                bitmap.put()
+            ));
+            return encodeJpeg(factory.get(), bitmap.get(), cropWidth, cropHeight, options.maxHeight);
+        }
+
+        CaptureResult captureOnWorker(
+            HWND               hwnd,
+            CaptureOptions     options,
+            std::atomic<bool>& wgcUnavailable,
+            bool               deferFallbackToCaller,
+            bool&              fallbackDeferred
+        ) {
             DpiContext dpi;
             if (!IsWindow(hwnd)) {
                 return std::unexpected{CaptureError::WindowNotFound};
@@ -344,16 +548,50 @@ namespace MCDevTool::Style::Detail {
             if (IsIconic(hwnd)) {
                 return std::unexpected{CaptureError::WindowMinimized};
             }
-            if (!GraphicsCaptureSession::IsSupported()) {
-                return std::unexpected{CaptureError::CaptureUnavailable};
+            const auto runFallback = [&]() -> CaptureResult {
+                wgcUnavailable.store(true, std::memory_order_release);
+                if (deferFallbackToCaller) {
+                    fallbackDeferred = true;
+                    return std::unexpected{CaptureError::Failed};
+                }
+                return captureWithPrintWindow(hwnd, options);
+            };
+            if (wgcUnavailable.load(std::memory_order_acquire)) {
+                return runFallback();
             }
 
-            auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+            bool wgcSupported = false;
+            try {
+                wgcSupported = GraphicsCaptureSession::IsSupported();
+            } catch (const winrt::hresult_error& error) {
+                if (isWgcUnavailableError(error.code())) {
+                    return runFallback();
+                }
+                throw;
+            }
+            if (!wgcSupported) {
+                return runFallback();
+            }
+
+            winrt::com_ptr<IGraphicsCaptureItemInterop> interop;
+            try {
+                interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+            } catch (const winrt::hresult_error& error) {
+                if (isWgcUnavailableError(error.code())) {
+                    return runFallback();
+                }
+                throw;
+            }
             keepCaptureModuleLoaded(interop.get());
             GraphicsCaptureItem item{nullptr};
-            winrt::check_hresult(
-                interop->CreateForWindow(hwnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item))
-            );
+            const HRESULT       itemHr =
+                interop->CreateForWindow(hwnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item));
+            if (FAILED(itemHr)) {
+                if (isWgcUnavailableError(itemHr)) {
+                    return runFallback();
+                }
+                winrt::throw_hresult(itemHr);
+            }
             auto poolSize = item.Size();
             if (poolSize.Width <= 0 || poolSize.Height <= 0) {
                 return std::unexpected{CaptureError::Failed};
@@ -473,10 +711,10 @@ namespace MCDevTool::Style::Detail {
         // 执行或性能分析的会话不会因为链接了这个文件而多加载任何模块。
         class CaptureWorker {
         public:
-            static CaptureResult run(HWND hwnd, CaptureOptions options) {
+            static CaptureResult run(HWND hwnd, CaptureOptions options, bool forceFallback = false) {
                 // 惰性构造：线程和 WinRT 都到第一次真正截图时才出现。
                 static NoDestructor<CaptureWorker> worker;
-                return worker->submit(hwnd, options);
+                return worker->submit(hwnd, options, forceFallback);
             }
 
         private:
@@ -485,17 +723,42 @@ namespace MCDevTool::Style::Detail {
             struct Request {
                 HWND           hwnd{};
                 CaptureOptions options;
-                CaptureResult  result = std::unexpected{CaptureError::Failed};
-                bool           done      = false;
-                bool           abandoned = false;
+                bool           forceFallback         = false;
+                bool           deferFallbackToCaller = false;
+                bool           fallbackDeferred      = false;
+                CaptureResult  result                = std::unexpected{CaptureError::Failed};
+                bool           done                  = false;
+                bool           abandoned             = false;
             };
 
             CaptureWorker() { std::thread([this] { loop(); }).detach(); }
 
-            CaptureResult submit(HWND hwnd, CaptureOptions options) {
-                auto request     = std::make_shared<Request>();
-                request->hwnd    = hwnd;
-                request->options = options;
+            static CaptureResult runFallbackOnCaller(HWND hwnd, CaptureOptions options) {
+                try {
+                    return captureWithPrintWindow(hwnd, options);
+                } catch (const winrt::hresult_error& error) {
+                    if (isWgcUnavailableError(error.code())) {
+                        return std::unexpected{CaptureError::CaptureUnavailable};
+                    }
+                    return std::unexpected{CaptureError::Failed};
+                } catch (const std::exception&) {
+                    return std::unexpected{CaptureError::Failed};
+                }
+            }
+
+            CaptureResult submit(HWND hwnd, CaptureOptions options, bool forceFallback) {
+                const bool sameThread = isOwnedByCurrentThread(hwnd);
+                // PrintWindow 会向目标窗口所属线程同步发送消息；若调用方正是该窗口的 UI 线程，
+                // 放到后台工作线程执行并阻塞等待会死锁，直接在当前线程执行即可。
+                if (sameThread && (forceFallback || mWgcUnavailable.load(std::memory_order_acquire))) {
+                    return runFallbackOnCaller(hwnd, options);
+                }
+
+                auto request                   = std::make_shared<Request>();
+                request->hwnd                  = hwnd;
+                request->options               = options;
+                request->forceFallback         = forceFallback;
+                request->deferFallbackToCaller = sameThread;
                 {
                     std::lock_guard lock{mMutex};
                     mQueue.push_back(request);
@@ -511,7 +774,13 @@ namespace MCDevTool::Style::Detail {
                     request->abandoned = true;
                     return std::unexpected{CaptureError::Timeout};
                 }
-                return std::move(request->result);
+                const bool deferred = request->fallbackDeferred;
+                auto       result   = std::move(request->result);
+                lock.unlock();
+                if (deferred) {
+                    return runFallbackOnCaller(hwnd, options);
+                }
+                return result;
             }
 
             void loop() {
@@ -536,20 +805,33 @@ namespace MCDevTool::Style::Detail {
                         }
                     }
 
-                    CaptureResult result = std::unexpected{
+                    bool          fallbackDeferred = false;
+                    CaptureResult result           = std::unexpected{
                         ready ? CaptureError::Failed : CaptureError::CaptureUnavailable
                     };
                     if (ready) {
                         try {
-                            result = captureOnWorker(request->hwnd, request->options);
-                        } catch (const winrt::hresult_error&) {
-                            // 捕获不受支持、访问被拒绝、窗口关闭或设备丢失时沿用失败返回值。
+                            result = request->forceFallback
+                                ? captureWithPrintWindow(request->hwnd, request->options)
+                                : captureOnWorker(
+                                      request->hwnd,
+                                      request->options,
+                                      mWgcUnavailable,
+                                      request->deferFallbackToCaller,
+                                      fallbackDeferred
+                                  );
+                        } catch (const winrt::hresult_error& error) {
+                            // 服务缺失或组件不可用时不要误报为临时设备丢失。
+                            if (isWgcUnavailableError(error.code())) {
+                                result = std::unexpected{CaptureError::CaptureUnavailable};
+                            }
                         } catch (const std::exception&) {}
                     }
                     {
                         std::lock_guard lock{mMutex};
-                        request->result = std::move(result);
-                        request->done   = true;
+                        request->fallbackDeferred = fallbackDeferred;
+                        request->result           = std::move(result);
+                        request->done             = true;
                     }
                     mFinished.notify_all();
                 }
@@ -559,6 +841,7 @@ namespace MCDevTool::Style::Detail {
             std::condition_variable              mPending;
             std::condition_variable              mFinished;
             std::deque<std::shared_ptr<Request>> mQueue;
+            std::atomic<bool>                    mWgcUnavailable{false};
         };
     } // namespace
 
@@ -573,6 +856,19 @@ namespace MCDevTool::Style::Detail {
             return std::unexpected{CaptureError::Failed};
         } catch (const std::exception&) {
             return std::unexpected{CaptureError::Failed}; // 线程或同步对象创建失败。
+        }
+    }
+
+    std::expected<std::vector<uint8_t>, CaptureError> captureWindowJpegFallback(HWND hwnd, CaptureOptions options) {
+        if (!validRegion(options.region)) {
+            return std::unexpected{CaptureError::InvalidRegion};
+        }
+        try {
+            return CaptureWorker::run(hwnd, options, true);
+        } catch (const winrt::hresult_error&) {
+            return std::unexpected{CaptureError::Failed};
+        } catch (const std::exception&) {
+            return std::unexpected{CaptureError::Failed};
         }
     }
 } // namespace MCDevTool::Style::Detail
