@@ -105,6 +105,7 @@ namespace {
         "\n"
         "Lane 目录（--lane-root）：\n"
         "  默认 <project>/.mcdev/lanes/<会话名>，并自动生成 .mcdev/lanes/.gitignore。\n"
+        "  工程目录本身就是包（里面有 manifest.json）时，改在上级目录的 .mcdev/lanes/<工程目录名>/<会话名>。\n"
         "  建议放在对应的工程或 worktree 目录下，让数据跟着代码走；不要放进系统临时目录。\n"
         "  addons、worlds 级别里有指向真实游戏数据的目录联接，删除 Lane 请用 mcdk lane remove，\n"
         "  不要手动删除，部分工具（如 Windows PowerShell 5.1 的 Remove-Item -Recurse）会顺着联接删到真实数据。\n"

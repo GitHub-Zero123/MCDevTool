@@ -37,6 +37,24 @@ int main() {
         httplib::Client client("127.0.0.1", TestPort);
         require(static_cast<bool>(client.Options("/mcp")), "first server still answers");
 
+        // 别的网站不能借用户的浏览器调用工具，本机页面和编辑器界面可以。
+        const auto statusFrom = [&client](const char* origin) {
+            const auto answer = client.Options("/mcp", httplib::Headers{{"Origin", origin}});
+            return answer ? answer->status : 0;
+        };
+        for (const auto* origin :
+             {"https://example.com",
+              "http://localhost.example.com",
+              "http://127.0.0.1.example.com:80",
+              "null",
+              "http://"}) {
+            require(statusFrom(origin) == 403, "foreign pages are refused");
+        }
+        for (const auto* origin :
+             {"http://localhost:6274", "http://127.0.0.1", "http://[::1]:8080", "vscode-webview://abc"}) {
+            require(statusFrom(origin) == 204, "local pages are accepted");
+        }
+
         first.stop();
 
         // 自动化循环会反复重启，停止后必须能立刻重新绑定。

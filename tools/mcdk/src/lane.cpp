@@ -123,7 +123,12 @@ namespace mcdk::lane {
     std::string_view levelName(Level level) noexcept { return LevelNames[static_cast<std::size_t>(level)]; }
 
     fs::path defaultRoot(const fs::path& project, std::string_view session) {
-        return project / ".mcdev" / "lanes" / fs::u8path(std::string(session));
+        const auto name = fs::u8path(std::string(session));
+        // 工程目录本身就是包时放到它外面。Lane 里有指向这个包的链接，在包里面就成了环，PC 引擎扫描时会栈溢出。
+        if (std::error_code error; fs::is_regular_file(project / "manifest.json", error)) {
+            return project.parent_path() / ".mcdev" / "lanes" / project.filename() / name;
+        }
+        return project / ".mcdev" / "lanes" / name;
     }
 
     void prepare(const fs::path& realAppData, const fs::path& root, Level level) {

@@ -712,7 +712,8 @@ namespace mcdk {
         [[nodiscard]] HandshakeResult handshake(
             SOCKET socket,
             std::uint64_t generation,
-            std::vector<std::uint8_t>& receiveBuffer
+            std::vector<std::uint8_t>& receiveBuffer,
+            std::vector<nlohmann::json>& following // 和握手应答同一批收到的后续消息
         ) {
             const auto request = initializeRequest(generation);
             const auto expectedId = request["id"];
@@ -726,7 +727,8 @@ namespace mcdk {
                 if (!receiveFrames(socket, receiveBuffer, messages)) {
                     return HandshakeResult::Retry;
                 }
-                for (auto& message : messages) {
+                for (std::size_t index = 0; index < messages.size(); ++index) {
+                    const auto& message = messages[index];
                     if (!message.contains("id") || message["id"] != expectedId) {
                         continue;
                     }
@@ -741,6 +743,8 @@ namespace mcdk {
                     if (!message.contains("result") || message["result"].value("protocolVersion", 0) != 1) {
                         return HandshakeResult::PermanentFailure;
                     }
+                    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(index) + 1);
+                    following = std::move(messages);
                     return HandshakeResult::Success;
                 }
             }
@@ -770,7 +774,12 @@ namespace mcdk {
             }
         }
 
-        [[nodiscard]] bool activeLoop(SOCKET socket, std::uint64_t generation, std::vector<std::uint8_t>& receiveBuffer) {
+        [[nodiscard]] bool activeLoop(
+            SOCKET                      socket,
+            std::uint64_t               generation,
+            std::vector<std::uint8_t>&  receiveBuffer,
+            std::vector<nlohmann::json> messages
+        ) {
             auto lastActivity  = std::chrono::steady_clock::now();
             auto lastReceive   = lastActivity;
             auto heartbeatId   = std::string{};
@@ -784,8 +793,7 @@ namespace mcdk {
                     return false;
                 }
 
-                std::vector<nlohmann::json> messages;
-                if (!receiveFrames(socket, receiveBuffer, messages)) {
+                if (messages.empty() && !receiveFrames(socket, receiveBuffer, messages)) {
                     return false;
                 }
                 if (!messages.empty()) {
@@ -800,6 +808,7 @@ namespace mcdk {
                         heartbeatId.clear();
                     }
                 }
+                messages.clear();
 
                 const auto currentGameState = gameState();
                 const bool inWorld = currentGameState.debugCapabilityEnabled
@@ -865,7 +874,8 @@ namespace mcdk {
 
                 const auto generation = connectionGeneration.fetch_add(1) + 1;
                 std::vector<std::uint8_t> receiveBuffer;
-                const auto handshakeResult = handshake(socket, generation, receiveBuffer);
+                std::vector<nlohmann::json> following;
+                const auto handshakeResult = handshake(socket, generation, receiveBuffer, following);
                 if (handshakeResult == HandshakeResult::Success) {
                     activeGeneration.store(generation, std::memory_order_release);
                     connected.store(true, std::memory_order_release);
@@ -873,7 +883,7 @@ namespace mcdk {
                     // output(ConsoleColor::Green, "[HostBridge] Connected to Host");
                     announcedWaiting = false;
                     retryIndex       = 0;
-                    (void)activeLoop(socket, generation, receiveBuffer);
+                    (void)activeLoop(socket, generation, receiveBuffer, std::move(following));
                 }
 
                 connected.store(false, std::memory_order_release);

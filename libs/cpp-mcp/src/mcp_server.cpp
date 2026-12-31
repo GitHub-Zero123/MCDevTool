@@ -51,6 +51,23 @@ namespace mcp {
     server::~server() { stop(); }
 
 
+    // 任何网站都能让用户的浏览器向本机端口发请求，而这里的工具能执行代码。浏览器的请求带着 Origin，
+    // 只接受本机页面和编辑器界面（vscode-webview:// 之类，网站伪造不了）。普通客户端不带 Origin。
+    static bool is_trusted_origin(const std::string& origin, const std::string& own_host) {
+        const auto scheme_end = origin.find("://");
+        if (scheme_end == std::string::npos) {
+            return false;
+        }
+        const auto scheme = origin.substr(0, scheme_end);
+        if (scheme != "http" && scheme != "https") {
+            return true;
+        }
+        auto       host = origin.substr(scheme_end + 3);
+        const auto end  = !host.empty() && host.front() == '[' ? host.find(']') + 1 : host.find(':');
+        host            = host.substr(0, end);
+        return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == own_host;
+    }
+
     bool server::start(bool blocking) {
         if (running_) {
             return true; // Already running
@@ -77,6 +94,14 @@ namespace mcp {
         });
         register_default("tools/list", [](const json&, const std::string&) -> json {
             return json{{"tools", json::array()}};
+        });
+
+        http_server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
+            if (req.has_header("Origin") && !is_trusted_origin(req.get_header_value("Origin"), host_)) {
+                res.status = 403;
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
         });
 
         // Setup CORS handling

@@ -21,7 +21,7 @@ namespace mcdk::lane {
     [[nodiscard]] std::optional<Level> parseLevel(std::string_view name) noexcept;
     [[nodiscard]] std::string_view     levelName(Level level) noexcept;
 
-    // 默认放在工程里，跟着工程或 worktree 走。
+    // 默认放在工程里，跟着工程或 worktree 走。工程目录本身就是包时放在它的上级目录里。
     [[nodiscard]] std::filesystem::path defaultRoot(const std::filesystem::path& project, std::string_view session);
 
     // 按级别建好目录布局，root 随后作为游戏的 Roaming AppData。

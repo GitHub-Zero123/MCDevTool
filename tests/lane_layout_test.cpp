@@ -172,13 +172,19 @@ namespace {
         require(lane::pathSegments(fs::u8path("C:/Users/用户/.mcdk-lanes")) == 4, "entry directory");
     }
 
-    void testLevels() {
+    void testLevels(const fs::path& base) {
         require(lane::parseLevel("worlds") == lane::Level::Worlds, "parse worlds");
         require(!lane::parseLevel("World").has_value(), "names are exact");
         require(lane::levelName(lane::Level::Addons) == "addons", "level name");
         require(
             lane::defaultRoot(fs::u8path("D:/工程"), "a") == fs::u8path("D:/工程") / ".mcdev" / "lanes" / "a",
             "default root lives in the project"
+        );
+        fs::create_directories(base / "pack");
+        std::ofstream(base / "pack" / "manifest.json") << "{}";
+        require(
+            lane::defaultRoot(base / "pack", "a") == base / ".mcdev" / "lanes" / "pack" / "a",
+            "a lane never lies inside a pack"
         );
     }
 } // namespace
@@ -189,7 +195,7 @@ int main() {
         fs::remove_all(base);
         const auto real  = makeRealAppData(base / "real");
         const auto lanes = base / "lanes";
-        testLevels();
+        testLevels(base);
         testFull(real, lanes);
         testWorlds(real, lanes);
         testAddons(real, lanes);

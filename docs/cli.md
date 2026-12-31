@@ -65,7 +65,7 @@ mcdk run [--project DIR] [--config FILE] [--set KEY=VALUE]... [--session NAME] [
 | `--set` | 覆写配置项，可重复，按出现顺序生效 |
 | `--session` | 隔离会话名，只能包含字母、数字、`_` 和 `-`。不指定时会话名为 `default`，且不隔离 |
 | `--lane` | Lane 级别：`addons`、`worlds`（默认）、`full`，需要 `--session` |
-| `--lane-root` | Lane 目录，默认 `<project>/.mcdev/lanes/<会话名>` |
+| `--lane-root` | Lane 目录，默认 `<project>/.mcdev/lanes/<会话名>`；工程目录本身就是包时见 [lane.md](lane.md) |
 | `--detach` | mcdk 转入后台：游戏进程创建后打印会话信息并返回。输出写入 `.mcdev/sessions/<名称>.log`，超过 8 MB 时改名为 `.log.1` 再开新文件，最多保留两份 |
 | `--reuse` | 同名会话已在运行，且配置文件内容与 `--set`、`--lane`、`--lane-root`、`--background` 都相同时，直接打印它的会话信息并返回 0；有任何不同返回 3。会话不在运行时照常启动 |
 | `--background` | 后台模式，见下文。和 `--detach` 无关：`--detach` 指 mcdk 进程不占终端，`--background` 指游戏窗口不打扰用户 |

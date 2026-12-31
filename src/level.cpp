@@ -56,8 +56,8 @@ namespace MCDevTool::Level {
             // 世界类型仅在初始化设置
             compoundTag["Generator"] = nbt::IntTag(static_cast<int32_t>(options.worldType));
         }
-        // keepInventory Byte
-        compoundTag["keepInventory"] = nbt::ByteTag(options.keepInventory ? 1 : 0);
+        // keepInventory Byte（level.dat 里的键名全小写，引擎不认 keepInventory）
+        compoundTag["keepinventory"] = nbt::ByteTag(options.keepInventory ? 1 : 0);
         // cheatsEnabled Byte
         compoundTag["cheatsEnabled"] = nbt::ByteTag(options.enableCheats ? 1 : 0);
         // doWeatherCycle Byte

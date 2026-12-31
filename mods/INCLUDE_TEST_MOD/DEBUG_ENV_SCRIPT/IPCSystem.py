@@ -115,7 +115,7 @@ class IPCSystem:
         with self.mLock:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock = self.sock
-        sock.connect(("localhost", self.port))
+        sock.connect(("127.0.0.1", self.port))
         sock.settimeout(0.05)
         print("[IPCSystem] 已连接到调试服务器，端口：" + str(self.port))
         # [2B TypeID][4B DataLength][Data]
@@ -123,7 +123,11 @@ class IPCSystem:
             # type: (socket.socket, int) -> bytearray
             buf = bytearray()
             while len(buf) < length:
-                more = sock.recv(length - len(buf))
+                try:
+                    more = sock.recv(length - len(buf))
+                except socket.timeout:
+                    # 一个包可能分几次到，已经收到的部分不能丢，否则后面全部错位。
+                    continue
                 if not more:
                     raise EOFError("Socket closed before receiving all data")
                 buf.extend(more)
@@ -134,8 +138,6 @@ class IPCSystem:
                 typeID = U16_BE(header[0:2])
                 dataLength = U32_BE(header[2:6])
                 data = _recvAll(sock, dataLength)
-            except socket.timeout:
-                continue
             except EOFError:
                 break
             except socket.error:
@@ -537,7 +539,15 @@ _IPCSYSTEM.updateJsonHandlers(
 def ON_CLIENT_INIT():
     global _CL_GAME_COMP
     _CL_GAME_COMP = clientApi.GetEngineCompFactory().CreateGame(clientApi.GetLevelId())
-    _IPCSYSTEM.start()
+    # 连上 mcdk 就算“已进入存档”。引擎这时还要在加载画面里停几秒，按键无效，截图也看不到世界，
+    # 所以等游戏界面出来再连。没有等到就过一阵再连，不至于一直不就绪。
+    from .QuModLibs.Systems.Loader.Client import LoaderSystem
+    LoaderSystem.getSystem().nativeStaticListen("UiInitFinished", _ON_UI_READY)
+    _CL_GAME_COMP.AddTimer(20.0, _ON_UI_READY)
+
+def _ON_UI_READY(_=None):
+    if _CL_GAME_COMP:
+        _IPCSYSTEM.start()
 
 def ON_CLIENT_EXIT():
     _IPCSYSTEM.close()

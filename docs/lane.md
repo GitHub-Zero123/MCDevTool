@@ -95,6 +95,8 @@ tempPyFilePathList = filePathName.split('/')[10:]
 
 默认是 `<工程>/.mcdev/lanes/<会话名>`，mcdk 会生成 `.mcdev/lanes/.gitignore`，不会碰 `.mcdev/.gitignore`。
 
+工程目录本身就是包（里面有 `manifest.json`）时，默认是 `<上级目录>/.mcdev/lanes/<工程目录名>/<会话名>`。Lane 里有指向包的链接，放在包里面就成了环，PC 引擎扫描时会一直走下去直到崩溃。
+
 建议把 Lane 放在对应的工程或 worktree 目录下，让测试数据跟着代码走，切换 worktree 时互不混用。不要放进系统临时目录。用 `--lane-root` 指定别的位置时，mcdk 会在该目录里生成 `.gitignore`。
 
 ## 删除
