@@ -20,6 +20,9 @@ CASES = [
     (["lane", "remove"], "缺少必需参数：--session", "用法见 mcdk help lane remove"),
     (["help", "lane", "nosuch"], "未知命令或工具：lane nosuch", "用法见 mcdk help\n"),
     (["run", "--set", "wrold_name=a"], "wrold_name（是不是 world_name）", "用法见 mcdk help run"),
+    (["run", "--window-size", "1280"], "要写成 宽x高，如 1280x720：1280", "用法见 mcdk help run"),
+    (["run", "--window-size", "0x720"], "要写成 宽x高，如 1280x720：0x720", "用法见 mcdk help run"),
+    (["run", "--window-position", "10,20,30"], "要写成 左,上，如 0,40：10,20,30", "用法见 mcdk help run"),
 ]
 
 

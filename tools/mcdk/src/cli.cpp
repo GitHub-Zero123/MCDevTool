@@ -17,6 +17,7 @@
 #include <mcdk/session_log.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -252,6 +253,21 @@ namespace {
             }
         }
         return text.empty() ? "  启动参数相同，配置文件内容已改动\n" : text;
+    }
+
+    // “1280x720”“-20,40”这样的两个整数，写错时返回空。
+    std::optional<std::pair<int, int>> twoNumbers(std::string_view text, char separator) {
+        const auto* const   end = text.data() + text.size();
+        std::pair<int, int> numbers;
+        const auto          first = std::from_chars(text.data(), end, numbers.first);
+        if (first.ec != std::errc{} || first.ptr == end || *first.ptr != separator) {
+            return std::nullopt;
+        }
+        const auto second = std::from_chars(first.ptr + 1, end, numbers.second);
+        if (second.ec != std::errc{} || second.ptr != end) {
+            return std::nullopt;
+        }
+        return numbers;
     }
 
     // 配置文件内容与影响启动结果的参数。相同才允许 --reuse 复用正在运行的会话。
@@ -1425,6 +1441,35 @@ namespace mcdk::cli {
             "后台模式：游戏窗口不激活、待在其他窗口之下，游戏抢前台时交还给你；mc_input 只允许 post，"
             "转视角用 turn 步骤。适合自动化期间继续做自己的事"
         );
+        run->add_option_function<std::string>(
+               "--window-size",
+               [&runOptions](const std::string& text) {
+                   const auto size = twoNumbers(text, 'x');
+                   if (!size || size->first <= 0 || size->second <= 0) {
+                       throw UsageError("--window-size 要写成 宽x高，如 1280x720：" + text, "run");
+                   }
+                   runOptions.overrides.push_back(
+                       std::format("window_style.fixed_size=[{},{}]", size->first, size->second)
+                   );
+               },
+               "窗口画面的大小，单位是像素，如 1280x720"
+        )
+            ->type_name("WxH");
+        run->add_option_function<std::string>(
+               "--window-position",
+               [&runOptions](const std::string& text) {
+                   const auto position = twoNumbers(text, ',');
+                   if (!position) {
+                       throw UsageError("--window-position 要写成 左,上，如 0,40：" + text, "run");
+                   }
+                   runOptions.overrides.emplace_back("window_style.lock_corner=null");
+                   runOptions.overrides.push_back(
+                       std::format("window_style.fixed_position=[{},{}]", position->first, position->second)
+                   );
+               },
+               "窗口左上角的位置，单位是像素，如 0,40"
+        )
+            ->type_name("X,Y");
         run->add_flag(
             "--hot-reload",
             runOptions.hotReload,

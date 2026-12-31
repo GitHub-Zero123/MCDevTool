@@ -79,6 +79,8 @@ mcdk run [--project DIR] [--config FILE] [--set KEY=VALUE]... [--session NAME] [
 | `--detach` | mcdk 转入后台：游戏进程创建后打印会话信息并返回。输出写入 `.mcdev/sessions/<名称>.log`，超过 8 MB 时改名为 `.log.1` 再开新文件，最多保留两份 |
 | `--reuse` | 同名会话已在运行，且配置文件内容与 `--set`、`--lane`、`--lane-root`、`--background` 都相同时，直接打印它的会话信息并返回 0；有任何不同返回 3。会话不在运行时照常启动 |
 | `--background` | 后台模式，见下文。和 `--detach` 无关：`--detach` 指 mcdk 进程不占终端，`--background` 指游戏窗口不打扰用户 |
+| `--window-size` | 窗口画面的大小，单位是像素，如 `1280x720`。和配置里的 `window_style.fixed_size` 相同 |
+| `--window-position` | 窗口左上角的位置，单位是像素，如 `0,40`。和配置里的 `window_style.fixed_position` 相同。macOS 上不写时自动避开别的游戏窗口，见 [macos.md](macos.md#同时开几个游戏) |
 | `--hot-reload` | 保存文件就自动热更新（不等窗口焦点）。默认关闭，见下文“重载” |
 
 `--config` 只决定读哪个文件，不改变相对路径的基准。这样放在别处的测试配置里，`"./"` 仍然指项目目录。配置文件不存在时直接失败，不会创建。
