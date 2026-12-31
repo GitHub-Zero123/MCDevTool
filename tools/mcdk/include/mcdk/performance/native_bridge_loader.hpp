@@ -5,10 +5,18 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "profiler_types.hpp"
 
 namespace mcdk::performance {
+
+    // 组件固定放在 mcdk 旁边，不搜索别的位置。
+#ifdef _WIN32
+    inline constexpr std::string_view NativeComponentFile = "mcdev-tracy-bridge.dll";
+#else
+    inline constexpr std::string_view NativeComponentFile = "libmcdev-tracy-bridge.dylib";
+#endif
 
     struct NativeEndpoint {
         std::uint32_t pid      = 0;

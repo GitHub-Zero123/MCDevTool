@@ -18,6 +18,9 @@
 #include <thread>
 #include <vector>
 
+#include <mcdk/performance/native_bridge_loader.hpp>
+#include <mcdevtool/detail/socket_compat.h>
+
 namespace {
 
     using namespace mcdk::performance;
@@ -353,6 +356,110 @@ namespace {
             (*service)->shutdown();
         }
         std::filesystem::remove_all(root, ignored);
+        return passed;
+#else
+        return true;
+#endif
+    }
+
+    // The listeners belong to this test process, so it stands in for the game.
+    bool testNativeEndpointDiscovery() {
+#ifdef MCDEV_TEST_MCDK_DIR
+#ifdef _WIN32
+        const auto self = static_cast<std::uint32_t>(GetCurrentProcessId());
+#else
+        const auto self = static_cast<std::uint32_t>(getpid());
+#endif
+        WSADATA data;
+        if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return expect(false, "sockets are available");
+
+        const auto listenOn = [](std::uint16_t port) {
+            const auto  socketHandle = static_cast<SOCKET>(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+            sockaddr_in address{};
+            address.sin_family      = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port        = htons(port);
+#ifdef _WIN32
+            // Windows would otherwise let us sit on top of a running game's port.
+            const BOOL exclusive = TRUE;
+            setsockopt(
+                socketHandle,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                reinterpret_cast<const char*>(&exclusive),
+                sizeof(exclusive)
+            );
+#endif
+            if (::bind(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0
+                && ::listen(socketHandle, 4) == 0) {
+                return socketHandle;
+            }
+            closesocket(socketHandle);
+            return INVALID_SOCKET;
+        };
+        // Running games take the first ports of the range, so start from the other end.
+        std::uint16_t next          = 8105;
+        const auto    listenInRange = [&](std::uint16_t& port) {
+            while (next >= 8086) {
+                port = next--;
+                if (const auto socketHandle = listenOn(port); socketHandle != INVALID_SOCKET) return socketHandle;
+            }
+            return INVALID_SOCKET;
+        };
+        const auto errorOf = [](const std::expected<NativeEndpoint, ProfilerError>& result) {
+            return result ? std::string("found") : result.error().code;
+        };
+
+        NativeBridgeLoader loader(std::filesystem::path(MCDEV_TEST_MCDK_DIR));
+        bool passed  = expect(loader.initialize().has_value(), "loader accepts the built Native component");
+        passed      &= expect(
+            errorOf(loader.discover(0)) == "GAME_PROCESS_UNAVAILABLE",
+            "a game that was never started is reported"
+        );
+        passed &=
+            expect(errorOf(loader.discover(0x7ffffff0)) == "GAME_PROCESS_UNAVAILABLE", "an unknown PID is reported");
+        passed &= expect(errorOf(loader.discover(self)) == "TRACY_ENDPOINT_NOT_FOUND", "no listener means no endpoint");
+
+        const auto outside  = listenOn(0);
+        passed             &= expect(
+            errorOf(loader.discover(self)) == "TRACY_ENDPOINT_NOT_FOUND",
+            "listeners outside the port range are ignored"
+        );
+        std::uint16_t firstPort  = 0;
+        std::uint16_t secondPort = 0;
+        const auto    first      = listenInRange(firstPort);
+        const auto    endpoint   = loader.discover(self);
+        passed &=
+            expect(endpoint && endpoint->pid == self && endpoint->port == firstPort, "the PID-owned listener is found");
+        if (endpoint) {
+            auto reused = *endpoint;
+            ++reused.identity;
+            passed &= expect(loader.validateProcess(*endpoint), "the same process is recognized");
+            passed &= expect(!loader.validateProcess(reused), "a reused PID with another start time is rejected");
+        }
+        const auto second  = listenInRange(secondPort);
+        passed            &= expect(
+            errorOf(loader.discover(self)) == "TRACY_ENDPOINT_AMBIGUOUS",
+            "two listeners are never guessed between"
+        );
+        closesocket(second);
+
+        const auto  client = static_cast<SOCKET>(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+        sockaddr_in address{};
+        address.sin_family      = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port        = htons(firstPort);
+        passed &=
+            expect(::connect(client, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "a client connects");
+        const auto accepted = static_cast<SOCKET>(::accept(first, nullptr, nullptr));
+        passed &= expect(errorOf(loader.discover(self)) == "TRACY_ENDPOINT_BUSY", "an attached profiler is reported");
+        closesocket(client);
+        closesocket(accepted);
+        passed &= expect(errorOf(loader.discover(self)) == "found", "the endpoint is free again after the client left");
+
+        closesocket(first);
+        closesocket(outside);
+        WSACleanup();
         return passed;
 #else
         return true;
@@ -1021,6 +1128,7 @@ int main() {
     passed      &= testToolContract();
     passed      &= testRuntimeHelpInitializesOnce();
     passed      &= testBuiltNativeComponentProbe();
+    passed       &= testNativeEndpointDiscovery();
     passed      &= testAutomaticDeadlineAndPersistence();
     passed      &= testTemporaryMemoryStorageAndLazyGc();
     passed      &= testPythonCaptureOwnershipTokens();

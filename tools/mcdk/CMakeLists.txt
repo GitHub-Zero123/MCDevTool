@@ -33,6 +33,7 @@ add_library(mcdev_profiler_core STATIC
 target_compile_features(mcdev_profiler_core PUBLIC cxx_std_23)
 target_include_directories(mcdev_profiler_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(WIN32)
+    target_sources(mcdev_profiler_core PRIVATE src/performance/native_platform_windows.cpp)
     target_link_libraries(mcdev_profiler_core PUBLIC bcrypt iphlpapi ws2_32)
 endif()
 

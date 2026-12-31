@@ -1117,8 +1117,13 @@ public:
         if (!request.kind || *request.kind == ProfilerKind::NativeCpu) {
             if (request.deep) {
                 const auto endpoint = native_.discover(options_.currentGameProcessId ? options_.currentGameProcessId() : 0);
-                add(ProfilerKind::NativeCpu, endpoint.has_value(), endpoint ? "Verified DLL and one PID-owned Tracy endpoint." : endpoint.error().message);
-                result.warnings.push_back("Native deep doctor performs one endpoint discovery. The verified DLL remains loaded until MCDK exits.");
+                add(ProfilerKind::NativeCpu,
+                    endpoint.has_value(),
+                    endpoint ? "Verified component and one PID-owned Tracy endpoint." : endpoint.error().message);
+                result.warnings.push_back(
+                    "Native deep doctor performs one endpoint discovery. The verified component remains loaded until "
+                    "MCDK exits."
+                );
             } else {
                 add(ProfilerKind::NativeCpu, native_.available(), native_.availabilityReason());
             }
@@ -1159,6 +1164,13 @@ private:
             auto started = execute(pythonCpuStartCode(job.request, job.snapshot.id), side, std::chrono::seconds(12));
             if (!started || !validProfilerPayload(*started)) {
                 cleanupPython(job.request.kind, side, job.snapshot.id);
+                if (!started && started.error().message.find("No module named yappi") != std::string::npos) {
+                    return std::unexpected(failure(
+                        "PYTHON_PROFILER_UNAVAILABLE",
+                        "This game engine ships without yappi, which python.cpu needs. Use kind=native.cpu: it reports "
+                        "the same Python functions."
+                    ));
+                }
                 return std::unexpected(started ? failure("PYTHON_PROFILER_START_FAILED", "Yappi is busy or could not start.", true) : started.error());
             }
             if (job.request.target == ProfileTarget::All) {
@@ -1283,9 +1295,11 @@ private:
                 job->snapshot.partial = true;
                 job->snapshot.statusMessage = "Native finalization exceeded its grace period; cooperative cleanup continues and the global lock remains held.";
                 cleanupPending = true;
-            } else if (!cleanupPending) {
+            } else if (!cleanupPending && state == 3) {
+                // 3 是组件已经停止采集、正在整理结果。在那之前任务仍是 running，/stop 只对 running 有效。
                 std::lock_guard lock(mutex_);
                 job->snapshot.state = JobState::Finalizing;
+                job->snapshot.statusMessage = "Capture stopped; building the bounded result.";
             }
         }
         const auto state = native_.status(job->nativeCapture);
@@ -1324,6 +1338,19 @@ private:
             );
             return;
         }
+        // 端口检查和连接之间有空隙。Tracy 握手时对方会报出自己的进程号，用它确认数据来自这个会话的游戏。
+        if (parsed.value("processId", std::uint64_t{job->nativeCapture.endpoint.pid})
+            != job->nativeCapture.endpoint.pid) {
+            finishFailed(
+                job,
+                failure(
+                    "NATIVE_CAPTURE_WRONG_PROCESS",
+                    "The Tracy endpoint belonged to another process; the capture was dropped.",
+                    true
+                )
+            );
+            return;
+        }
         parsed["gamePid"] = job->nativeCapture.endpoint.pid;
         parsed["tracyPort"] = job->nativeCapture.endpoint.port;
         parsed["processIdentity"] = job->nativeCapture.endpoint.identity;
@@ -1351,8 +1378,20 @@ private:
             result["indexed_zones"] = job.data.value("zones", Json::array()).size();
             result["call_tree_truncated"] = job.data.value("callTreeTruncated", false);
             result["thread_count"] = job.data.value("threads", Json::array()).size();
+            if (const auto reason = jsonString(job.data, "stopReason"); !reason.empty()) result["stop_reason"] = reason;
         }
         return result;
+    }
+
+    // 游戏断开连接，或者采集端遇到认不出的数据，都会提前结束。要说明，不然看上去像采满了。
+    static std::string completionMessage(const Job& job, std::string message) {
+        if (const auto reason = jsonString(job.data, "stopReason"); !reason.empty()) {
+            std::ostringstream captured;
+            captured << std::fixed << std::setprecision(1) << " Only the first "
+                     << job.data.value("capturedSeconds", 0.0) << " seconds were captured: " << reason;
+            message += captured.str();
+        }
+        return message;
     }
 
     void persistAndComplete(const std::shared_ptr<Job>& job) {
@@ -1363,8 +1402,10 @@ private:
             std::lock_guard lock(mutex_);
             job->snapshot.state = JobState::Completed;
             job->snapshot.completedAt = completedAt;
-            job->snapshot.statusMessage =
-                "Capture completed in temporary memory; it expires after 20 minutes without access.";
+            job->snapshot.statusMessage = completionMessage(
+                *job,
+                "Capture completed in temporary memory; it expires after 20 minutes without access."
+            );
             job->lastAccess = monotonicNow();
             if (active_ == job) active_.reset();
             return;
@@ -1414,7 +1455,8 @@ private:
             std::lock_guard lock(mutex_);
             job->snapshot.state = JobState::Completed;
             job->snapshot.completedAt = completedAt;
-            job->snapshot.statusMessage = "Capture completed and committed to controlled storage.";
+            job->snapshot.statusMessage =
+                completionMessage(*job, "Capture completed and committed to controlled storage.");
             job->lastAccess = monotonicNow();
             if (active_ == job) active_.reset();
         }

@@ -213,6 +213,7 @@ if has_config("build_mcdk") then
         add_includedirs("tools/mcdk/include", {public = true})
         add_includedirs("libs/nlohmann")
         if is_plat("windows") then
+            add_files("tools/mcdk/src/performance/native_platform_windows.cpp")
             add_syslinks("bcrypt", "iphlpapi", "ws2_32", {public = true})
         end
     target_end()

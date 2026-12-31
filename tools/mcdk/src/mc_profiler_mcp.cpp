@@ -116,8 +116,8 @@ namespace {
                   "Only one profiler job is active by default."}
              )},
             {"initialization",
-             "The first mc_profiler operation initializes the shared service and probes mcdev-tracy-bridge.dll beside "
-             "mcdk.exe so "
+             "The first mc_profiler operation initializes the shared service and probes the Native component beside "
+             "mcdk so "
              "runtime help can report capability. Tracy endpoint discovery remains deferred until Native start or a "
              "deep Native doctor."},
         };
@@ -158,8 +158,8 @@ namespace {
             data["kind"]  = topic;
             if (topic == "native.cpu") {
                 data["note"] =
-                    "Native profiling is Windows x64 only and lazily discovers a Tracy endpoint owned by the current "
-                    "game PID.";
+                    "Native profiling works on Windows x64 and Apple silicon Macs and lazily discovers a Tracy "
+                    "endpoint owned by the current game PID.";
                 data["analysis_model"] =
                     "A per-thread Tracy zone hierarchy can correlate instrumented Python-facing script work with "
                     "engine C++ work. It is a zone call hierarchy, not an unconditional sampled machine stack.";
@@ -214,7 +214,7 @@ namespace {
                 });
             } else {
                 data["note"] =
-                    "The first mc_profiler operation probes the optional Native DLL so help can report capability. "
+                    "The first mc_profiler operation probes the optional Native component so help can report capability. "
                     "Python capture itself uses game IPC and never performs Tracy endpoint discovery.";
             }
             nextCalls.push_back(nextCall("/doctor", Json{{"kind", topic}}, "Check this profiler kind."));
