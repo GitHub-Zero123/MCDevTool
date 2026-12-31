@@ -94,6 +94,7 @@ jobs:
             configure_args: -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
           # clang-cl 自己能找到 MSVC 的头与库，不需要 vcvars。
           - name: clang-cl-md
+            clang: true
             configure_args: >
               -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
               -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
@@ -112,6 +113,18 @@ jobs:
 
       - uses: ./.github/actions/msvc-env
         if: ${{ matrix.msvc }}
+
+      # PATH 上的 clang-cl 来自镜像另外装的 LLVM，更新得比 Visual Studio 慢；低于 MSVC
+      # 标准库要求的版本时，一个文件也编译不过（STL1000）。Visual Studio 自带的那份总是配套的。
+      - name: Use the clang-cl that ships with Visual Studio
+        if: ${{ matrix.clang }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $clang = & $vswhere -latest -products * -find 'VC\Tools\Llvm\x64\bin\clang-cl.exe'
+          if (-not $clang) { throw "this Visual Studio has no clang-cl.exe" }
+          & $clang --version
+          Split-Path $clang | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Configure SDK only
         working-directory: sdk/plugin-sdk
