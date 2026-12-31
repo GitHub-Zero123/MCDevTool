@@ -1,16 +1,23 @@
 #include <mcdk/session_file.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #include <windows.h>
 
 namespace {
@@ -81,10 +88,12 @@ namespace {
 
         mcdk::SessionRecordWriter writer(path, makeRecord("writer"));
         writer.setState("game_ready");
+        writer.clearMcpPort();
         require(!fs::exists(path), "nothing is written before start");
 
         writer.start(4321, "process_started");
         require(mcdk::readSessionRecord(path)->gamePid == 4321, "start writes the game pid");
+        require(mcdk::readSessionRecord(path)->mcpPort == 0, "a port that belongs to someone else is not recorded");
 
         writer.setState("game_ready");
         require(mcdk::readSessionRecord(path)->state == "game_ready", "state update");
@@ -105,9 +114,48 @@ namespace {
         require(mcdk::listSessionRecords(project / "none").empty(), "no sessions directory");
     }
 
+    // 运行中的会话占着名字，已经结束的让出来。
+    void testReservedNames(const fs::path& project) {
+        const auto reserve = [&project] { return mcdk::reserveSessionName(project, "editor", "{}"); };
+        require(reserve() == "editor" && reserve() == "editor-2" && reserve() == "editor-3", "names are unique");
+        const auto path   = mcdk::sessionRecordPath(project, "editor-2");
+        auto       record = mcdk::readSessionRecord(path).value_or(mcdk::SessionRecord{});
+        require(record.gamePid == 0 && mcdk::isSessionAlive(record), "the name is taken at once");
+        record.mcdkStartTime += 1;
+        mcdk::writeSessionRecord(path, record);
+        require(reserve() == "editor-2", "a dead session gives its name back");
+    }
+
     void testPortAllocation() {
         const int port = mcdk::allocateLocalPort("localhost");
         require(port > 0 && port <= 65535, "allocated port");
+        require(mcdk::isLocalPortFree(port), "allocated port is free");
+        require(mcdk::localConnectAddress("0.0.0.0") == "127.0.0.1", "0.0.0.0 cannot be connected to");
+        require(mcdk::localConnectAddress("localhost") == "localhost", "other addresses stay as they are");
+
+        WSADATA data{};
+        require(WSAStartup(MAKEWORD(2, 2), &data) == 0, "winsock");
+        for (const std::string host : {"127.0.0.1", "0.0.0.0", "::1", "::"}) {
+            const int        family = host.contains(':') ? AF_INET6 : AF_INET;
+            sockaddr_storage address{};
+            auto&            v4     = reinterpret_cast<sockaddr_in&>(address);
+            auto&            v6     = reinterpret_cast<sockaddr_in6&>(address);
+            int              length = family == AF_INET ? sizeof(v4) : sizeof(v6);
+            address.ss_family       = static_cast<ADDRESS_FAMILY>(family);
+            inet_pton(family, host.c_str(), family == AF_INET ? static_cast<void*>(&v4.sin_addr) : &v6.sin6_addr);
+            // 只占住不监听：在全部地址上监听会弹出防火墙提示。
+            const SOCKET taken = ::socket(family, SOCK_STREAM, IPPROTO_TCP);
+            if (::bind(taken, reinterpret_cast<const sockaddr*>(&address), length) != 0) {
+                closesocket(taken);
+                continue; // 没有 IPv6
+            }
+            ::getsockname(taken, reinterpret_cast<sockaddr*>(&address), &length);
+            const auto used = ntohs(family == AF_INET ? v4.sin_port : v6.sin6_port);
+            require(!mcdk::isLocalPortFree(used), "a port taken on any local address counts");
+            closesocket(taken);
+            require(mcdk::isLocalPortFree(used), "free again after closing");
+        }
+        WSACleanup();
     }
 } // namespace
 
@@ -121,6 +169,7 @@ int main() {
         testLiveness();
         testWriter(project);
         testList(project);
+        testReservedNames(project);
         testPortAllocation();
         fs::remove_all(project);
     } catch (const std::exception& exception) {

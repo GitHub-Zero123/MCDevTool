@@ -7,6 +7,7 @@
 
 #include <mcdk/application.hpp>
 #include <mcdk/config.hpp>
+#include <mcdk/console_output.hpp>
 #include <mcdk/lane.hpp>
 #include <mcdk/mcp_http_client.hpp>
 #include <mcdk/mcp_tool_definitions.hpp>
@@ -348,7 +349,12 @@ namespace {
     void claimSessionName(const std::string& name) {
         const auto path = mcdk::sessionRecordPath(fs::current_path(), name);
         if (const auto record = mcdk::readSessionRecord(path); record && mcdk::isSessionAlive(*record)) {
-            throw std::runtime_error("会话已在运行：" + name + "。继续使用它请加 --reuse，或先 mcdk stop");
+            throw std::runtime_error(
+                startedByEditor(*record)
+                    ? "会话 " + name
+                          + " 是从编辑器启动的，正在运行。直接用 mcdk call 操作它，或者加 --session <名字> 另开一个"
+                    : "会话已在运行：" + name + "。继续使用它请加 --reuse，或先 mcdk stop"
+            );
         }
         std::error_code error;
         fs::remove(path, error);
@@ -598,7 +604,8 @@ namespace {
     }
 
     void terminateGame(const mcdk::SessionRecord& record) {
-        HANDLE game = OpenProcess(PROCESS_TERMINATE, FALSE, record.gamePid);
+        // 游戏进程还没创建时结束 mcdk 自己。
+        HANDLE game = OpenProcess(PROCESS_TERMINATE, FALSE, record.gamePid != 0 ? record.gamePid : record.mcdkPid);
         if (game != nullptr) {
             TerminateProcess(game, mcdk::SessionStopExitCode);
             CloseHandle(game);
@@ -651,7 +658,7 @@ namespace {
         const auto name     = options.session.empty() ? std::string(DefaultSessionName) : options.session;
         if (options.reuse) {
             const auto record = mcdk::readSessionRecord(mcdk::sessionRecordPath(fs::current_path(), name));
-            if (record && mcdk::isSessionAlive(*record)) {
+            if (record && mcdk::isSessionAlive(*record) && !startedByEditor(*record)) {
                 if (record->configFingerprint != options.fingerprint) {
                     std::cerr << "[ERROR] 会话 " << name << " 正在运行，但与本次启动不同，不能复用：\n"
                               << describeLaunchDifference(record->launch, launchSummary(options, configPath))
@@ -772,9 +779,25 @@ namespace {
         std::vector<mcdk::SessionRecord> targets;
         if (all) {
             targets = mcdk::listSessionRecords(fs::current_path());
-            std::erase_if(targets, [](const auto& record) { return !mcdk::isSessionAlive(record); });
+            std::erase_if(targets, [](const auto& record) {
+                if (!mcdk::isSessionAlive(record)) {
+                    return true;
+                }
+                const bool skipped = startedByEditor(record);
+                if (skipped) {
+                    std::cerr << "保留从编辑器启动的 " << record.name << "，要结束它请用 mcdk stop --session "
+                              << record.name << '\n';
+                }
+                return skipped;
+            });
         } else {
             targets.push_back(resolveSession(options.session));
+            if (options.session.empty() && startedByEditor(targets.front())) {
+                throw std::runtime_error(
+                    "运行中的 " + targets.front().name
+                    + " 是从编辑器启动的，有人可能正在玩。确定要结束它请写明 --session " + targets.front().name
+                );
+            }
         }
 
         for (const auto& record : targets) {
@@ -799,6 +822,12 @@ namespace {
             }
             // 循环里最后读到的可能是退出前的记录，mcdk 写完 exited 才退出，此时再读一次。
             current = mcdk::readSessionRecord(path).value_or(current);
+            if (current.gamePid == 0 && current.state != mcdk::SessionStateExited) {
+                // 游戏还没创建，mcdk 直接结束了，没有人写最后的状态。
+                current.state    = mcdk::SessionStateExited;
+                current.exitCode = mcdk::SessionStopExitCode;
+                mcdk::writeSessionRecord(path, current);
+            }
             stopped.push_back(sessionToJson(current));
         }
         printJson(stopped);
@@ -875,6 +904,12 @@ namespace {
           }) {
             if (!mcdk::isSessionAlive(record)) {
                 throw std::runtime_error("会话已结束：" + record.name);
+            }
+            if (record.mcpPort == 0) {
+                throw std::runtime_error(
+                    record.gamePid == 0 ? "会话 " + record.name + " 还在启动，先执行 mcdk wait --session " + record.name
+                                        : "会话 " + record.name + " 没有提供 MCP，命令行操作不了它，原因见它的启动日志"
+                );
             }
             std::string error;
             if (!mClient.initialize(error)) {
@@ -1293,6 +1328,60 @@ namespace {
 
 namespace mcdk::cli {
 
+    void enterLane(UserConfig& config, const fs::path& ignored, std::optional<lane::EntrySlot>& entry) {
+        auto& automation = config.automation;
+        ensureIgnored(ignored);
+        lane::prepare(MCDevTool::getAppDataPath(), automation.laneRoot, *automation.laneLevel);
+        entry.emplace(lane::defaultEntryDirectory(), automation.laneRoot);
+        automation.laneEntry = entry->path();
+#ifndef _WIN32
+        automation.laneEntryLock = entry->descriptor();
+#endif
+        // 之后 mcdk 计算的包目录、存档目录也走同一个入口，和游戏看到的路径一致。
+        MCDevTool::setAppDataPathOverride(automation.laneEntry);
+    }
+
+    void registerEditorSession(UserConfig& config) {
+        auto&       server = config.mcpServer;
+        const auto  launch = Json{{"startedBy", "editor"}}.dump();
+        std::string name;
+        int         freePort = 0;
+        try {
+            freePort = allocateLocalPort("127.0.0.1");
+            name     = reserveSessionName(fs::current_path(), DefaultSessionName, launch);
+        } catch (const std::exception& exception) {
+            // 只是命令行接不上，不能因此启动不了游戏。
+            printColoredAtomic(
+                std::string("[MCDK] 没有登记会话，命令行操作不了这个游戏：") + exception.what(),
+                ConsoleColor::Yellow
+            );
+            return;
+        }
+        config.automation.launchSummary = launch;
+        config.automation.sessionName   = name;
+        config.automation.interactive   = true;
+        // 命令行经 MCP 操作会话。配置里没有打开时由 mcdk 打开，只给本机用，不管配置里写的是什么地址。
+        const bool asked = std::exchange(server.enabled, true);
+        if (!asked) {
+            server.serverIp = "127.0.0.1";
+        } else if (name == DefaultSessionName && isLocalPortFree(server.serverPort)) {
+            return;
+        }
+        // 配置里的端口可能是同时开着的第二个游戏或别的工程在用，照用的话命令会发到那边去。
+        const int configured = std::exchange(server.serverPort, freePort);
+        if (asked) {
+            printColoredAtomic(
+                std::format(
+                    "[MCDK] MCP 端口 {} 已被占用，这个游戏改用 {}。连着 {} 的 AI 客户端操作的是另一个游戏",
+                    configured,
+                    server.serverPort,
+                    configured
+                ),
+                ConsoleColor::Yellow
+            );
+        }
+    }
+
 #ifdef _WIN32
     int parse(int argc, wchar_t* argv[]) {
 #else
@@ -1368,7 +1457,7 @@ namespace mcdk::cli {
         );
         ps->footer(
             "会话状态：\n"
-            "  process_started   游戏进程已创建，还没进入存档\n"
+            "  process_started   正在启动，还没进入存档；gamePid 是 0 时游戏进程还没创建\n"
             "  game_ready        已进入存档，工具可用\n"
             "  game_unavailable  不在存档内，或没有包含调试 MOD\n"
             "  exited            已退出，见 exitCode；stopped=true 表示由 mcdk stop 结束\n"
@@ -1410,9 +1499,13 @@ namespace mcdk::cli {
         auto*          stop    = app.add_subcommand("stop", "结束会话的游戏进程并等待 mcdk 退出");
         addProjectOption(stop, stopOptions.project);
         addSessionOption(stop, stopOptions.session);
-        stop->add_flag("--all", stopAll, "结束本项目全部运行中的会话");
+        stop->add_flag("--all", stopAll, "结束本项目全部运行中的会话，从编辑器启动的除外");
         stop->add_option("--timeout", stopOptions.timeoutSeconds, "超时秒数（默认 30）");
-        stop->footer(ExitCodeHelp);
+        stop->footer(
+            "从编辑器启动的游戏（mcdk ps 里 launch.startedBy 是 editor）有人可能正在玩，要写明 --session "
+            "才会结束它。\n\n"
+            + std::string(ExitCodeHelp)
+        );
 
         SessionOptions logsOptions{.timeoutSeconds = 60};
         LogsOptions    logsQuery;

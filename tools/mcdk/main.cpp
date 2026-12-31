@@ -34,7 +34,11 @@ int main(int argc, char* argv[]) {
     try {
 #endif
         mcdk::printStartupLogo(mcdk::getEnvIsPluginEnv());
-        mcdk::runGame(mcdk::userParseConfig());
+        auto config = mcdk::userParseConfig();
+        if (mcdk::getEnvIsPluginEnv()) {
+            mcdk::cli::registerEditorSession(config);
+        }
+        mcdk::runGame(config);
 #ifdef NDEBUG
     } catch (const std::exception& exception) {
         std::cerr << "[ERROR] " << exception.what() << '\n';

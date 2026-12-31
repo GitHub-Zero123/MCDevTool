@@ -91,6 +91,19 @@ with tempfile.TemporaryDirectory() as project:
     check("help 能查到会话里的工具", code == 0 and "只在会话里存在的工具" in out, f"exit={code} {out}")
     check("每次连接都关闭了 MCP 会话", len(deletes) >= 2 and all(d == "s1" for d in deletes), str(deletes))
 
+    # 从编辑器启动的游戏，没有点名就不能结束。真结束的话死的是本进程。
+    record = json.loads((sessions / "alt.json").read_text())
+    (sessions / "alt.json").unlink()
+    (sessions / "default.json").write_text(json.dumps(dict(record, name="default", launch={"startedBy": "editor"})))
+    code, out = run("stop")
+    check("不写名字的 stop 拒绝结束编辑器的游戏", code == 3 and "--session default" in out, f"exit={code} {out}")
+    code, out = run("stop", "--all")
+    check("stop --all 跳过编辑器的游戏", code == 0 and out.startswith("[]") and "default" in out, f"exit={code} {out}")
+    code, out = run("run", "--reuse")
+    check("run --reuse 不叫人去结束编辑器的游戏", code != 0 and "从编辑器启动" in out and "mcdk stop" not in out, f"exit={code} {out}")
+    code, out = run("call", "alt_only_tool", "--args", '{"n":4}')
+    check("其他命令照常能操作它", code == 0 and calls[-1]["arguments"] == {"n": 4}, f"exit={code} {out}")
+
 server.shutdown()
 print(f"{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

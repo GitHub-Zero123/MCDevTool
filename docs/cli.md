@@ -11,7 +11,7 @@ CLI 只服务一件事：让 Agent 和脚本可控地驱动游戏。项目脚手
 | `mcdk` | 编辑器任务、手动使用 | 交互式启动：缺配置时创建，路径失效时询问并写回 |
 | `mcdk <命令>` | Agent、脚本、CI | 不询问、不改配置文件，用退出码报告结果 |
 
-不带参数的 `mcdk` 与之前完全一致：链接全局包目录、不写会话文件、不绑定游戏进程，游戏退出后返回 0。CLI 始终编译，没有开关。
+不带参数的 `mcdk` 与之前完全一致：链接全局包目录、不写会话文件（从 VS Code 插件启动时会写，见下文）、不绑定游戏进程，游戏退出后返回 0。CLI 始终编译，没有开关。
 
 ## 典型流程
 
@@ -37,6 +37,16 @@ mcdk stop --session a
 mcdk run --session a --detach
 mcdk run --session b --detach --config tests/另一份配置.json
 ```
+
+从 VS Code 插件启动的游戏也是会话，名字是 `default`，同时开第二个时是 `default-2`。所以人在编辑器里开着的游戏，Agent 可以直接接着操作，不必另开一个：
+
+```bash
+mcdk ps                                     # 工程里正在运行的会话，包括从编辑器启动的
+mcdk call execute_code --session default --args '{"code":"..."}'
+```
+
+- **不会被顺手关掉：** 有人可能正在玩，所以 `mcdk stop --all` 会跳过它，不写名字的 `mcdk stop` 也会拒绝。确定要结束它时写明 `mcdk stop --session default`。
+- **端口：** 命令行经 MCP 操作游戏。`.mcdev.json` 没有启用 `mcp_server_config` 时，mcdk 自己打开一个，只监听 `127.0.0.1`、端口空闲的那种，AI 客户端看不到它；启用了但端口被别的程序占着时，改用空闲端口并提示。
 
 ## 查看用法
 
@@ -144,7 +154,7 @@ mcdk run --set included_mod_dirs='["./","D:/共用模组"]'
 | `mcdk wait [--state ready\|exited] [--after N] [--timeout 秒]` | 等待进入存档或退出。默认等 `ready`，超时 120 秒。会话还没启动时会继续等。`--after N` 等到 `readyCount` 大于 N，用于重载存档后确认已重新进入 |
 | `mcdk logs [--since N] [--limit N] [--grep TEXT] [--regex RE] [-i] [--errors] [--json] [--wait-for RE --timeout 秒]` | 按游标读取日志，见下文“日志” |
 | `mcdk call <工具> [--args JSON] [--args-file FILE] [--output FILE] [--image FILE] [--timeout 秒]` | 调用工具。`--output` 把完整结果 JSON 写入文件；`--image` 把结果里的图片解码存成文件（如截图存成 .jpg），stdout 里的图片数据换成文件路径。工具返回错误时，原因同时写到 stderr |
-| `mcdk stop [--all] [--timeout 秒]` | 结束游戏并等 mcdk 退出。返回后端口已释放，可以马上重开同名会话 |
+| `mcdk stop [--all] [--timeout 秒]` | 结束游戏并等 mcdk 退出。返回后端口已释放，可以马上重开同名会话。`--all` 结束本项目的全部会话，从编辑器启动的除外 |
 | `mcdk lane remove --session NAME [--lane-root DIR]` | 删除会话的 Lane 目录，并摘掉空闲的入口槽位。遇到联接只摘链接，不会删到真实游戏数据。`addons` 会话建在真实存档目录里的 `<存档>__NAME` 也一并删除，只删这一个。会话仍在运行时拒绝 |
 
 `stop` 直接结束游戏进程，不走正常保存流程。原因见下文的“退出码”。
@@ -153,7 +163,7 @@ mcdk run --set included_mod_dirs='["./","D:/共用模组"]'
 
 | 状态 | 含义 |
 | --- | --- |
-| `process_started` | 游戏进程已创建，还没进入存档 |
+| `process_started` | 正在启动，还没进入存档。`gamePid` 是 0 时游戏进程还没创建 |
 | `game_ready` | 已进入存档，工具可用 |
 | `game_unavailable` | 不在存档内，或没有包含调试 MOD |
 | `exited` | 已退出，`exitCode` 为游戏退出码，`stopped` 表示由 `mcdk stop` 结束 |

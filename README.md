@@ -297,6 +297,8 @@ mcdk stop --session a
 
 `--background` 让游戏窗口待在其他窗口之下、不抢前台和鼠标，自动化期间可以继续做自己的事。用 `mcdk --help` 查看命令和工具，`mcdk help <命令或工具>` 查看详情，完整说明见 [docs/cli.md](docs/cli.md)。不带参数的 `mcdk` 行为不变。
 
+从 VS Code 插件启动的游戏也会登记成会话（`default`），上面的命令对它同样有效：人在编辑器里开着游戏，Agent 接着操作同一局。为免误关，`mcdk stop` 要写明 `--session default` 才会结束它。
+
 隔离会话运行在 [Lane](docs/lane.md) 里：游戏的数据根目录指向工程内 `.mcdev/lanes/<会话名>`，可选只隔离包目录、隔离包和存档、或隔离整个数据目录，多开时各实例的存档与包互不冲突。删除 Lane 请用 `mcdk lane remove`，不要手动删除目录。
 
 ## MCP客户端配置

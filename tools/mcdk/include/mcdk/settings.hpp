@@ -105,6 +105,8 @@ namespace mcdk {
         std::filesystem::path      laneEntry; // 游戏实际使用的入口，见 lane::EntrySlot
         std::string                configFingerprint;
         std::string                launchSummary; // 启动参数 JSON，记进会话记录
+        // 会话有人在用（从编辑器启动）：自动热更新等游戏窗口回到前台，不像自动化会话那样立即执行。
+        bool                       interactive = false;
         // 不激活游戏窗口、不抢前台，输入只走窗口消息。
         bool                       background = false;
     };

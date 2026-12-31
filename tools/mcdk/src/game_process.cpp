@@ -332,7 +332,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
 
     if (mcpServerConfig.enabled) {
         // 自动化会话每次调用都会产生几行 INFO 请求日志，长时间运行时会淹没游戏日志。
-        if (!userConfig.automation.sessionName.empty()) {
+        if (!userConfig.automation.sessionName.empty() && !userConfig.automation.interactive) {
             mcp::logger::instance().set_level(mcp::log_level::warning);
         }
         // 若启用MCP服务器将自动启用IPC调试功能
@@ -529,6 +529,9 @@ mcdk::GameRunResult mcdk::launchGameExe(
                 throw std::runtime_error(message);
             }
             printColoredAtomic("[MCDK] " + message + "，本次启动不提供 MCP", ConsoleColor::Red);
+            if (sessionRecord) {
+                sessionRecord->clearMcpPort(); // 否则命令行会连到占着端口的那个游戏
+            }
         }
 
         // 注册表此时已封存，工具清单不再变化。
@@ -1250,7 +1253,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
     if (enableAnyHotReload && modDirList != nullptr) {
         std::cout << "[HotReload] Watchers\n";
         // 自动化会话的窗口多半不在前台，等焦点就永远不会重载。
-        const bool requireForeground = userConfig.automation.sessionName.empty();
+        const bool requireForeground = userConfig.automation.sessionName.empty() || userConfig.automation.interactive;
         pyReloadTask.setRequireForeground(requireForeground);
         uiReloadTask.setRequireForeground(requireForeground);
         shaderReloadTask.setRequireForeground(requireForeground);
