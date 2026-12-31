@@ -3,6 +3,7 @@
 #include <iostream>
 #include <mutex>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -10,6 +11,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #define _MCDEV_LOG_OUTPUT_ENDL "\n"
 
@@ -22,6 +26,52 @@ namespace {
     std::mutex gConsoleMutex;
 }
 
+#ifndef _WIN32
+void mcdk::printColoredAtomic(const std::string& message, ConsoleColor color) {
+    static const bool terminal = ::isatty(STDOUT_FILENO) != 0;
+    const char*       code     = nullptr;
+    switch (color) {
+    case ConsoleColor::Black:
+        code = "30";
+        break;
+    case ConsoleColor::Red:
+        code = "91";
+        break;
+    case ConsoleColor::Green:
+        code = "92";
+        break;
+    case ConsoleColor::Yellow:
+        code = "93";
+        break;
+    case ConsoleColor::Blue:
+        code = "94";
+        break;
+    case ConsoleColor::Magenta:
+        code = "95";
+        break;
+    case ConsoleColor::Cyan:
+        code = "96";
+        break;
+    case ConsoleColor::White:
+        code = "97";
+        break;
+    case ConsoleColor::Gray:
+        code = "37";
+        break;
+    case ConsoleColor::DarkGray:
+        code = "90";
+        break;
+    default:
+        break;
+    }
+    std::lock_guard<std::mutex> lock(gConsoleMutex);
+    if (terminal && code != nullptr) {
+        std::cout << "\x1b[" << code << 'm' << message << "\x1b[0m" << std::endl;
+    } else {
+        std::cout << message << std::endl;
+    }
+}
+#else
 void mcdk::printColoredAtomic(const std::string& message, ConsoleColor color) {
     std::lock_guard<std::mutex> lock(gConsoleMutex);
     HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -82,6 +132,7 @@ void mcdk::printColoredAtomic(const std::string& message, ConsoleColor color) {
     }
     SetConsoleTextAttribute(console, info.wAttributes);
 }
+#endif
 
 void mcdk::printStartupLogo(bool pluginEnvironment) {
     std::cout << _MCDEV_LOG_OUTPUT_ENDL;
@@ -93,7 +144,7 @@ void mcdk::printStartupLogo(bool pluginEnvironment) {
               << "  ╚═╝     ╚═╝ ╚═════╝ ╚═════╝ ╚═╝  ╚═╝" << _MCDEV_LOG_OUTPUT_ENDL;
     printColoredAtomic("  Minecraft Creator Development Kit", ConsoleColor::DarkGray);
     if (pluginEnvironment) {
-        printColoredAtomic("  Kid Studio Core Tool · VSCode Extension: Dofes, Zero123", ConsoleColor::DarkGray);
+        printColoredAtomic("  Kid Studio Core Tool · VSCode Extension: Dofes, Zero123, lovelyXiaoQi", ConsoleColor::DarkGray);
     } else {
         printColoredAtomic("  Kid Studio Core Tool", ConsoleColor::DarkGray);
     }

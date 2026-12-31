@@ -54,11 +54,19 @@ namespace mcdk::lane {
         ~EntrySlot();
         EntrySlot(const EntrySlot&)            = delete;
         EntrySlot& operator=(const EntrySlot&) = delete;
+#ifndef _WIN32
+        // 占着槽位的文件锁，没有用到槽位时是 -1。游戏也继承一份：mcdk 被强杀后，槽位要等游戏退出才空出来。
+        [[nodiscard]] int descriptor() const noexcept { return mLock; }
+#endif
 
         [[nodiscard]] const std::filesystem::path& path() const noexcept { return mPath; }
 
     private:
-        void*                 mMutex = nullptr;
+#ifdef _WIN32
+        void* mMutex = nullptr;
+#else
+        int mLock = -1;
+#endif
         std::filesystem::path mPath;
     };
 

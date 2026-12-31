@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the stdio proxy against a local fake MCP backend, without launching Minecraft."""
 
+import platform
 import json
 import os
 import subprocess
@@ -118,7 +119,8 @@ def main():
     print("PASS: tool catalog / forwarding / large image and logs / backend errors / offline recovery / plugin tools")
 
 
-PLATFORM_KEY = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux") + ".x86_64"
+ARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+PLATFORM_KEY = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux") + "." + ARCH
 
 DECLARED_TOOL = {
     "name": "demo_count_entities",

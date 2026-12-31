@@ -37,6 +37,9 @@ namespace mcdk {
     // 全部存档键的当前值。
     [[nodiscard]] nlohmann::json worldConfigToJson(const WorldProjectConfig& world);
 
+    // 本机没有可用的游戏时给用户看的说明。
+    [[nodiscard]] std::string noGameMessage();
+
     [[nodiscard]] bool updateGamePath(std::filesystem::path& path);
     void               tryUpdateUserGamePath(const std::filesystem::path& newPath);
 

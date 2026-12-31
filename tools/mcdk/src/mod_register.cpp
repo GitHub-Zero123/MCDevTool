@@ -45,6 +45,12 @@ namespace mcdk {
         return info;
     }
 
+    void writeEngineScript(const std::string& name, const std::filesystem::path& path) {
+        const auto    source = INCLUDE_MOD_RES::resourceMap.at("DEBUG_ENV_SCRIPT/" + name);
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(source.first), static_cast<std::streamsize>(source.second));
+    }
+
     void linkUserConfigModDirs(
         std::vector<UserModDirConfig>&           configs,
         std::vector<MCDevTool::Addon::PackInfo>& linkedPacks,

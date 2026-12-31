@@ -365,40 +365,6 @@ namespace MCDevTool::HotReload {
         });
     }
 
-#else // _WIN32
-
-    std::optional<std::thread> watchAndReloadFiles(
-        const std::vector<std::filesystem::path>&,
-        const std::function<void(const std::filesystem::path&)>&,
-        FileWatchPredicate,
-        std::atomic<bool>*
-    ) = delete;
-
-    std::optional<std::thread> watchAndReloadFiles(
-        const std::vector<std::string_view>&,
-        const std::function<void(const std::filesystem::path&)>&,
-        FileWatchPredicate,
-        std::atomic<bool>*
-    ) = delete;
-
-    std::optional<std::thread> watchAndReloadPyFiles(
-        const std::vector<std::filesystem::path>&,
-        const std::function<void(const std::filesystem::path&)>&,
-        std::atomic<bool>*
-    ) = delete;
-
-    std::optional<std::thread> watchAndReloadPyFiles(
-        const std::vector<std::string_view>&,
-        const std::function<void(const std::filesystem::path&)>&,
-        std::atomic<bool>*
-    ) = delete;
-
-    std::optional<std::thread> watchProcessForegroundWindow(
-        uint32_t,
-        const std::function<void(bool isForeground)>&,
-        std::atomic<bool>*
-    ) = delete;
-
-#endif
+#endif // _WIN32，macOS 的实现在 src/macos/reload.cpp
 
 } // namespace MCDevTool::HotReload

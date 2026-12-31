@@ -321,6 +321,13 @@ TYPE_NAMES = {
     26: 'Joystick', 27: 'RichText', 28: 'SixteenNineLayout', 29: 'MulLinesEdit',
     30: 'AminProcessBar', 31: 'Unknown'
 }
+if __import__('sys').platform == 'android':
+    # This engine has one more type (23, TooltipTrigger), which shifts every later value; use its own list.
+    try:
+        from mod.client.ui.controls.UIControlType import UIControlType as _engine_types
+        TYPE_NAMES = dict((v, k) for k, v in vars(_engine_types).items() if isinstance(v, int))
+    except ImportError:
+        pass
 
 def _type_name(value):
     return TYPE_NAMES.get(value, 'EngineUnknown%s' % value)
@@ -701,7 +708,11 @@ def _overview(screen_arg, child_limit, allow_nud=False):
     for screen in target_screens:
         roots = []
         root_discovery = None
-        for path in ROOT_CANDIDATES:
+        candidates = ROOT_CANDIDATES
+        if screen == 'netease_general_setting.setting_screen' and __import__('sys').platform == 'android':
+            # The SDK's mod settings screen uses an image as its root, outside the vanilla safezone.
+            candidates = ['/image'] + candidates
+        for path in candidates:
             try:
                 root = _probe_root_candidate(screen, path, child_limit)
                 if root.get('ok'):

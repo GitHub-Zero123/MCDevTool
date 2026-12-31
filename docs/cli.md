@@ -38,6 +38,8 @@ mcdk run --session a --detach
 mcdk run --session b --detach --config tests/另一份配置.json
 ```
 
+macOS 上第二个会话加 `--join a` 就进入 a 的存档，两个客户端联机。几个工程或几个窗口同时开的做法见 [macos.md](macos.md)。
+
 从 VS Code 插件启动的游戏也是会话，名字是 `default`，同时开第二个时是 `default-2`。所以人在编辑器里开着的游戏，Agent 可以直接接着操作，不必另开一个：
 
 ```bash
@@ -65,7 +67,7 @@ mcdk help lane remove
 
 ```bash
 mcdk run [--project DIR] [--config FILE] [--set KEY=VALUE]... [--session NAME] [--lane LEVEL] [--lane-root DIR]
-         [--detach] [--reuse] [--background]
+         [--detach] [--reuse] [--background] [--window-size WxH] [--window-position X,Y] [--join NAME]
 ```
 
 | 参数 | 说明 |
@@ -81,6 +83,7 @@ mcdk run [--project DIR] [--config FILE] [--set KEY=VALUE]... [--session NAME] [
 | `--background` | 后台模式，见下文。和 `--detach` 无关：`--detach` 指 mcdk 进程不占终端，`--background` 指游戏窗口不打扰用户 |
 | `--window-size` | 窗口画面的大小，单位是像素，如 `1280x720`。和配置里的 `window_style.fixed_size` 相同 |
 | `--window-position` | 窗口左上角的位置，单位是像素，如 `0,40`。和配置里的 `window_style.fixed_position` 相同。macOS 上不写时自动避开别的游戏窗口，见 [macos.md](macos.md#同时开几个游戏) |
+| `--join` | 仅 macOS，需要 `--session`。不开自己的存档，加入另一个会话的，两个客户端联机。`default` 指不带 `--session` 启动的那个游戏 |
 | `--hot-reload` | 保存文件就自动热更新（不等窗口焦点）。默认关闭，见下文“重载” |
 
 `--config` 只决定读哪个文件，不改变相对路径的基准。这样放在别处的测试配置里，`"./"` 仍然指项目目录。配置文件不存在时直接失败，不会创建。
@@ -152,14 +155,14 @@ mcdk run --set included_mod_dirs='["./","D:/共用模组"]'
 | 命令 | 说明 |
 | --- | --- |
 | `mcdk ps [--all] [--prune]` | 列出本项目运行中的会话。`--all` 连已结束的一起列出，`--prune` 删除已结束会话的记录和日志；Lane 还在的会话保留记录，先 `lane remove` |
-| `mcdk games` | 列出本机安装的 modpc 版本（新版本在前），并标出工程配置用的是哪个 |
+| `mcdk games` | 列出本机安装的 modpc 版本（新版本在前），并标出工程配置用的是哪个。macOS 上用 `mcdk games install <APK>` 导入，见 [macos.md](macos.md) |
 | `mcdk wait [--state ready\|exited] [--after N] [--timeout 秒]` | 等待进入存档或退出。默认等 `ready`，超时 120 秒。会话还没启动时会继续等。`--after N` 等到 `readyCount` 大于 N，用于重载存档后确认已重新进入 |
 | `mcdk logs [--since N] [--limit N] [--grep TEXT] [--regex RE] [-i] [--errors] [--json] [--wait-for RE --timeout 秒]` | 按游标读取日志，见下文“日志” |
 | `mcdk call <工具> [--args JSON] [--args-file FILE] [--output FILE] [--image FILE] [--timeout 秒]` | 调用工具。`--output` 把完整结果 JSON 写入文件；`--image` 把结果里的图片解码存成文件（如截图存成 .jpg），stdout 里的图片数据换成文件路径。工具返回错误时，原因同时写到 stderr |
 | `mcdk stop [--all] [--timeout 秒]` | 结束游戏并等 mcdk 退出。返回后端口已释放，可以马上重开同名会话。`--all` 结束本项目的全部会话，从编辑器启动的除外 |
 | `mcdk lane remove --session NAME [--lane-root DIR]` | 删除会话的 Lane 目录，并摘掉空闲的入口槽位。遇到联接只摘链接，不会删到真实游戏数据。`addons` 会话建在真实存档目录里的 `<存档>__NAME` 也一并删除，只删这一个。会话仍在运行时拒绝 |
 
-`stop` 直接结束游戏进程，不走正常保存流程。原因见下文的“退出码”。
+Windows 上 `stop` 直接结束游戏进程，不走正常保存流程，原因见下文的“退出码”。macOS 上游戏先保存存档再退出；超时没有退出时再执行一次，就会强制结束。
 
 会话状态：
 
@@ -218,7 +221,7 @@ mcdk wait --session a --after 3
 
 - 游戏窗口以不激活的方式显示，出现后放到所有窗口之下。截图不受遮挡影响。
 - 启动期间和每次进出存档后的 20 秒内，如果游戏自己把窗口切到前台，mcdk 把它放回底层，并把前台还给原来的窗口。用户刚有键鼠输入时视为主动切换，不干预。
-- `mc_input` 只允许 `delivery=post`，传 `sendinput` 返回错误。转视角用 `turn` 步骤。
+- `mc_input` 只允许 `delivery=post`，传 `sendinput` 返回错误。转视角用 `turn` 步骤，macOS 上也可以用 `look`。
 - 配置里的 `always_on_top` 不生效。
 
 ## 游戏命令与世界状态
@@ -283,6 +286,8 @@ assert code == 0 and "[TEST] PASS" in out
 
 ## 后台输入
 
+**macOS：** 输入由 mcdk 的运行时直接送进游戏，任何时候都不抢前台、不动真实鼠标，也没有下面的限制，`look`、`drag` 在后台同样可用。以下只适用于 Windows。
+
 `mc_input` 有两种投递方式，用 `delivery` 选择：
 
 | 取值 | 行为 | 默认用于 |
@@ -321,4 +326,4 @@ CLI 不替代 MCP，两者共用同一份工具定义和同一个服务。MCP �
 - 不带 `--session` 的 `run` 不要同时运行多个：全局包清理发生在 MCP 端口检查之前。
 - Lane 不会自动删除，用 `mcdk lane remove` 清理；已结束会话的记录用 `mcdk ps --prune` 清理。
 - 各会话的游戏窗口标题相同，按窗口区分会话请看 `mcdk ps` 里的 `gamePid`。
-- Lane 依赖 `mcdev-lane-shim.dll`，只有 CMake 会构建它；缺少时隔离会话拒绝启动。
+- Windows 上 Lane 依赖 `mcdev-lane-shim.dll`，只有 CMake 会构建它；缺少时隔离会话拒绝启动。

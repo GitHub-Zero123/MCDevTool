@@ -21,16 +21,10 @@
 #include <utility>
 #include <vector>
 
+#include <mcdevtool/detail/socket_compat.h>
 #include <mcdevtool/utils.h>
 #include <nlohmann/json.hpp>
 
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-#endif
 
 namespace mcdk {
     namespace {
@@ -375,12 +369,10 @@ namespace mcdk {
             stopFlag.store(true, std::memory_order_release);
             workCv.notify_all();
             retryCv.notify_all();
-#ifdef _WIN32
             std::lock_guard lock(socketMutex);
             if (activeSocket != INVALID_SOCKET) {
                 shutdown(activeSocket, SD_BOTH);
             }
-#endif
         }
 
         void join() {
@@ -605,7 +597,6 @@ namespace mcdk {
             workCv.notify_one();
         }
 
-#ifdef _WIN32
         [[nodiscard]] bool sendMessage(SOCKET socket, const nlohmann::json& message) {
             auto frame = encodeFrame(message);
             if (frame.empty()) {
@@ -681,12 +672,9 @@ namespace mcdk {
                 closesocket(socket);
                 return INVALID_SOCKET;
             }
-            const DWORD receiveTimeout = static_cast<DWORD>(ReceivePollInterval.count());
-            const DWORD sendTimeout    = 1000;
-            setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&receiveTimeout), sizeof(receiveTimeout));
-            setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sendTimeout), sizeof(sendTimeout));
-            const BOOL noDelay = TRUE;
-            setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+            MCDevTool::Detail::setSocketTimeout(socket, SO_RCVTIMEO, static_cast<int>(ReceivePollInterval.count()));
+            MCDevTool::Detail::setSocketTimeout(socket, SO_SNDTIMEO, 1000);
+            MCDevTool::Detail::setSocketNoDelay(socket);
             return socket;
         }
 
@@ -912,11 +900,6 @@ namespace mcdk {
             std::unique_lock lock(retryMutex);
             retryCv.wait_for(lock, duration, [this] { return stopFlag.load(std::memory_order_acquire); });
         }
-#else
-        void networkLoop() {
-            output(ConsoleColor::Yellow, "[HostBridge] This transport is only available on Windows");
-        }
-#endif
 
         HostBridgeConfig config;
         RpcRegistry      registry;
@@ -951,10 +934,8 @@ namespace mcdk {
         std::mutex              retryMutex;
         std::condition_variable retryCv;
 
-#ifdef _WIN32
         std::mutex socketMutex;
         SOCKET     activeSocket = INVALID_SOCKET;
-#endif
     };
 
     HostBridgeTask::HostBridgeTask(HostBridgeConfig config) : mImpl(std::make_unique<Impl>(std::move(config))) {}

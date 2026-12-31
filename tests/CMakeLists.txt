@@ -2,29 +2,33 @@
 
 project(MC_DEV_TOOL_TEST LANGUAGES CXX C)
 
-add_executable(test1 test1.cpp)
-target_compile_features(test1 PRIVATE cxx_std_20)
+if(WIN32)
+    add_executable(test1 test1.cpp)
+    target_compile_features(test1 PRIVATE cxx_std_20)
 
 
-add_executable(test2 test2.cpp)
-target_compile_features(test2 PRIVATE cxx_std_23)
-target_link_libraries(test2 PRIVATE mcdevtool)
+    add_executable(test2 test2.cpp)
+    target_compile_features(test2 PRIVATE cxx_std_23)
+    target_link_libraries(test2 PRIVATE mcdevtool)
 
-add_executable(test3 test3.cpp)
-target_compile_features(test3 PRIVATE cxx_std_23)
+    add_executable(test3 test3.cpp)
+    target_compile_features(test3 PRIVATE cxx_std_23)
 
-add_executable(mcp_server_test mcp_server_test.cpp)
-target_compile_features(mcp_server_test PRIVATE cxx_std_23)
-target_link_libraries(mcp_server_test PRIVATE mcdevtool mcp)
+    add_executable(mcp_server_test mcp_server_test.cpp)
+    target_compile_features(mcp_server_test PRIVATE cxx_std_23)
+    target_link_libraries(mcp_server_test PRIVATE mcdevtool mcp)
+endif()
 
 add_executable(mcp_port_conflict_test mcp_port_conflict_test.cpp)
 target_compile_features(mcp_port_conflict_test PRIVATE cxx_std_23)
 target_link_libraries(mcp_port_conflict_test PRIVATE mcp)
 add_test(NAME mcp-port-conflict COMMAND mcp_port_conflict_test)
 
-add_executable(captureTest captureTest.cpp)
-target_compile_features(captureTest PRIVATE cxx_std_23)
-target_link_libraries(captureTest PRIVATE mcdevtool)
+if(WIN32)
+    add_executable(captureTest captureTest.cpp)
+    target_compile_features(captureTest PRIVATE cxx_std_23)
+    target_link_libraries(captureTest PRIVATE mcdevtool)
+endif()
 
 if(WIN32)
     # 需要交互式桌面及可用的 WGC / OpenGL 环境，按需运行。
@@ -48,10 +52,12 @@ target_compile_features(hot_reload_filter_test PRIVATE cxx_std_23)
 target_link_libraries(hot_reload_filter_test PRIVATE mcdk_core)
 add_test(NAME hot-reload-filters COMMAND hot_reload_filter_test)
 
-add_executable(game_environment_test game_environment_test.cpp)
-target_compile_features(game_environment_test PRIVATE cxx_std_23)
-target_link_libraries(game_environment_test PRIVATE mcdk_core)
-add_test(NAME game-environment COMMAND game_environment_test)
+if(WIN32)
+    add_executable(game_environment_test game_environment_test.cpp)
+    target_compile_features(game_environment_test PRIVATE cxx_std_23)
+    target_link_libraries(game_environment_test PRIVATE mcdk_core)
+    add_test(NAME game-environment COMMAND game_environment_test)
+endif()
 
 add_executable(mc_input_test mc_input_test.cpp)
 target_compile_features(mc_input_test PRIVATE cxx_std_23)
@@ -73,10 +79,12 @@ target_compile_features(mcp_tool_help_test PRIVATE cxx_std_23)
 target_link_libraries(mcp_tool_help_test PRIVATE mcdk_core)
 add_test(NAME mcp-tool-help COMMAND mcp_tool_help_test)
 
-add_executable(session_file_test session_file_test.cpp)
-target_compile_features(session_file_test PRIVATE cxx_std_23)
-target_link_libraries(session_file_test PRIVATE mcdk_core)
-add_test(NAME session-file COMMAND session_file_test)
+if(WIN32)
+    add_executable(session_file_test session_file_test.cpp)
+    target_compile_features(session_file_test PRIVATE cxx_std_23)
+    target_link_libraries(session_file_test PRIVATE mcdk_core)
+    add_test(NAME session-file COMMAND session_file_test)
+endif()
 
 add_executable(log_query_test log_query_test.cpp)
 target_compile_features(log_query_test PRIVATE cxx_std_23)
@@ -90,10 +98,12 @@ if(WIN32)
     add_test(NAME session-log COMMAND session_log_test)
 endif()
 
-add_executable(world_pack_link_test world_pack_link_test.cpp)
-target_compile_features(world_pack_link_test PRIVATE cxx_std_23)
-target_link_libraries(world_pack_link_test PRIVATE mcdk_core)
-add_test(NAME world-pack-link COMMAND world_pack_link_test)
+if(WIN32)
+    add_executable(world_pack_link_test world_pack_link_test.cpp)
+    target_compile_features(world_pack_link_test PRIVATE cxx_std_23)
+    target_link_libraries(world_pack_link_test PRIVATE mcdk_core)
+    add_test(NAME world-pack-link COMMAND world_pack_link_test)
+endif()
 
 if(WIN32)
     add_executable(window_post_input_test window_post_input_test.cpp)
@@ -102,10 +112,12 @@ if(WIN32)
     add_test(NAME window-post-input COMMAND window_post_input_test)
 endif()
 
-add_executable(lane_layout_test lane_layout_test.cpp)
-target_compile_features(lane_layout_test PRIVATE cxx_std_23)
-target_link_libraries(lane_layout_test PRIVATE mcdk_core)
-add_test(NAME lane-layout COMMAND lane_layout_test)
+if(WIN32)
+    add_executable(lane_layout_test lane_layout_test.cpp)
+    target_compile_features(lane_layout_test PRIVATE cxx_std_23)
+    target_link_libraries(lane_layout_test PRIVATE mcdk_core)
+    add_test(NAME lane-layout COMMAND lane_layout_test)
+endif()
 
 if(TARGET mcdev-lane-shim)
     add_executable(lane_probe lane_probe.cpp)
@@ -215,9 +227,11 @@ if(TARGET mcdk)
         add_test(NAME cli-usage COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/cli_usage_test.py $<TARGET_FILE:mcdk>)
         set_tests_properties(cli-usage PROPERTIES TIMEOUT 120)
-        add_test(NAME cli-session COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/cli_session_test.py $<TARGET_FILE:mcdk>)
-        set_tests_properties(cli-session PROPERTIES TIMEOUT 120)
+        if(WIN32)
+            add_test(NAME cli-session COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli_session_test.py $<TARGET_FILE:mcdk>)
+            set_tests_properties(cli-session PROPERTIES TIMEOUT 120)
+        endif()
     endif()
 endif()
 
@@ -283,3 +297,42 @@ add_executable(game_lifecycle_test game_lifecycle_test.cpp)
 target_compile_features(game_lifecycle_test PRIVATE cxx_std_23)
 target_link_libraries(game_lifecycle_test PRIVATE mcdk_runtime)
 add_test(NAME game-lifecycle COMMAND game_lifecycle_test)
+
+if(APPLE)
+    add_executable(macos_support_test macos_support_test.cpp)
+    target_compile_features(macos_support_test PRIVATE cxx_std_23)
+    target_link_libraries(macos_support_test PRIVATE mcdk_runtime)
+    add_test(NAME macos-support COMMAND macos_support_test)
+
+    # 截图、键鼠、窗口样式、界面重载，对着进程内的假启动器跑。
+    add_executable(macos_window_test macos_window_test.cpp)
+    target_compile_features(macos_window_test PRIVATE cxx_std_23)
+    target_link_libraries(macos_window_test PRIVATE mcdevtool)
+    add_test(NAME macos-window COMMAND macos_window_test)
+endif()
+
+# native.cpu 的端到端：被测进程编进真正的 Tracy 客户端，引擎用过的两个版本各一个，选项和引擎一致。
+if(APPLE AND TARGET mcdk_native_profiler_component)
+    foreach(protocol 69 83)
+        get_target_property(_tracy_client mcdev-tracy-bridge MCDEV_TRACY_CLIENT_DIR_${protocol})
+        add_executable(traced_process_${protocol} traced_process.cpp "${_tracy_client}/TracyClient.cpp")
+        target_compile_features(traced_process_${protocol} PRIVATE cxx_std_20)
+        target_compile_definitions(traced_process_${protocol} PRIVATE
+            TRACY_ENABLE TRACY_ON_DEMAND TRACY_ONLY_LOCALHOST TRACY_ONLY_IPV4 TRACY_NO_BROADCAST TRACY_NO_CRASH_HANDLER
+        )
+        target_include_directories(traced_process_${protocol} SYSTEM PRIVATE "${_tracy_client}")
+        set_source_files_properties("${_tracy_client}/TracyClient.cpp" PROPERTIES COMPILE_OPTIONS "-w")
+    endforeach()
+
+    add_executable(native_capture_test native_capture_test.cpp)
+    target_compile_features(native_capture_test PRIVATE cxx_std_23)
+    target_link_libraries(native_capture_test PRIVATE mcdk_core)
+    add_dependencies(native_capture_test mcdk_native_profiler_component traced_process_69 traced_process_83)
+    target_compile_definitions(native_capture_test PRIVATE
+        MCDEV_TEST_MCDK_DIR="$<TARGET_FILE_DIR:mcdk>"
+        MCDEV_TEST_TRACED_PROCESS_69="$<TARGET_FILE:traced_process_69>"
+        MCDEV_TEST_TRACED_PROCESS_83="$<TARGET_FILE:traced_process_83>"
+    )
+    add_test(NAME native-capture COMMAND native_capture_test)
+    set_tests_properties(native-capture PROPERTIES TIMEOUT 60)
+endif()

@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -52,6 +53,16 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <csignal>
+#include <sys/wait.h>
+
+#include <mcdevtool/macos.h>
+
+#include "game_process/macos_game.hpp"
+#include "game_process/macos_multiplayer.hpp"
+#include "game_process/platform.hpp"
+#include "macos_games.hpp"
 #endif
 
 namespace {
@@ -80,12 +91,18 @@ namespace {
 
     constexpr auto LaneHelp =
         "隔离会话（--session）使用 Lane：\n"
+#ifdef __APPLE__
+        "  每个会话有自己的数据目录，启动时交给游戏，包、存档、日志都放在里面。\n"
+        "  目录的路径里有中文时，游戏经由链接 ~/.mcdk-lanes/<槽位> 访问它，数据本身仍在 Lane 目录里。\n"
+        "  和下面的级别说明不同：设置只在创建 Lane 时复制一份，不会写回；日志总是独享；addons 只共享存档。\n"
+#else
         "  mcdk 在游戏入口点之前注入 mcdev-lane-shim.dll，让游戏取到的 AppData 指向 Lane 目录。\n"
         "  这不是沙盒，游戏仍能访问其他路径；它只决定游戏把数据读写在哪里。\n"
         "  shim 没装上时游戏会被直接结束，不会在未隔离的状态下运行。\n"
         "  游戏的模组加载器写死了 AppData 必须是 5 段路径，所以游戏经由入口联接\n"
         "  %USERPROFILE%\\.mcdk-lanes\\<槽位> 访问 Lane 目录，数据本身仍在 Lane 目录里。\n"
         "  槽位按需复用，数量不超过同时运行的实例数，空闲槽位的联接会被自动摘掉。\n"
+#endif
         "\n"
         "级别（--lane，默认 worlds）：\n"
         "  addons  只独享包目录。存档、设置、日志目录通过联接共享真实数据；会话的存档建在真实存档目录里，\n"
@@ -137,7 +154,11 @@ namespace {
         "\n"
         "后台模式（run --background）：\n"
         "  游戏窗口不激活、待在其他窗口之下，不碰前台和鼠标，适合自动化期间用户继续做自己的事。\n"
+#ifdef __APPLE__
+        "  mc_input 不动真实的鼠标键盘，转视角用 turn（按角度）或 look（按鼠标位移）。\n"
+#else
         "  mc_input 只能 post；视角用 turn 步骤（按角度），不能用 look。\n"
+#endif
         "\n"
         "脚本化：\n"
         "  多步、重复或需要判断结果的测试，可以写 Python、PowerShell 等脚本串起 mcdk 命令。\n"
@@ -224,6 +245,7 @@ namespace {
         bool                     reuse      = false;
         bool                     background = false;
         bool                     hotReload  = false;
+        std::string              join; // 要加入的会话，仅 macOS
         std::string              fingerprint;
     };
 
@@ -231,7 +253,7 @@ namespace {
 
     // 本次启动的参数，写进会话记录；--reuse 不能复用时据此说清哪里不同。
     Json launchSummary(const RunOptions& options, const fs::path& configPath) {
-        return Json{
+        Json summary{
             {"config", MCDevTool::Utils::pathToGenericUtf8(configPath)},
             {"set", options.overrides},
             {"lane", options.lane.empty() ? std::string("worlds") : options.lane},
@@ -240,6 +262,10 @@ namespace {
             {"background", options.background},
             {"hotReload", options.hotReload},
         };
+        if (!options.join.empty()) {
+            summary["join"] = options.join;
+        }
+        return summary;
     }
 
     std::string describeLaunchDifference(const std::string& recorded, const Json& current) {
@@ -286,6 +312,10 @@ namespace {
         }
         if (options.hotReload) {
             material += std::string_view("\0hot-reload", 11);
+        }
+        if (!options.join.empty()) {
+            material += std::string_view("\0join", 5);
+            material += options.join;
         }
         std::uint64_t hash = 14695981039346656037ull;
         for (const unsigned char c : material) {
@@ -376,6 +406,30 @@ namespace {
         fs::remove(path, error);
     }
 
+#ifdef __APPLE__
+    // 要加入的那个游戏的中转端口。default 也指不带参数启动的 mcdk，它没有会话记录。
+    std::uint16_t relayPortOf(const std::string& name) {
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        while (true) {
+            const auto record = mcdk::readSessionRecord(mcdk::sessionRecordPath(fs::current_path(), name));
+            const bool alive  = record && mcdk::isSessionAlive(*record);
+            if (!alive && name != DefaultSessionName) {
+                throw std::runtime_error("要加入的会话没有在运行：" + name);
+            }
+            const auto port = alive ? mcdk::detail::hostRelayPort(*record)
+                                    : mcdk::detail::hostRelayPort(MCDevTool::MacOS::homeDirectory());
+            if (port != 0) {
+                return port;
+            }
+            // 主机刚启动时端口还没写出来。
+            if (!alive || Clock::now() > deadline) {
+                throw std::runtime_error("会话 " + name + " 没有打开自己的存档，加入不了");
+            }
+            std::this_thread::sleep_for(PollInterval);
+        }
+    }
+#endif
+
     mcdk::UserConfig loadRunConfig(const RunOptions& options, const fs::path& configPath) {
         auto config                        = mcdk::loadUserConfig(configPath, options.overrides);
         config.mcpServer.required          = true;
@@ -397,6 +451,13 @@ namespace {
             config.mcpServer.requirePostInput   = true;
             config.windowStyle.alwaysOnTop      = false;
         }
+
+#ifdef __APPLE__
+        if (!options.join.empty()) {
+            config.multiplayer.joinPort = relayPortOf(options.join);
+            config.multiplayer.guestTag = options.session;
+        }
+#endif
 
         if (!options.session.empty()) {
             // 隔离会话：数据目录按 Lane 级别隔离，端口和输入也归自己。
@@ -427,11 +488,16 @@ namespace {
         if (!fs::is_regular_file(config.gameExecutablePath)) {
             const auto& discovered = MCDevTool::autoMatchGameExePaths();
             if (discovered.empty()) {
-                throw std::runtime_error("未能找到有效的游戏exe文件。");
+                throw std::runtime_error(mcdk::noGameMessage());
             }
             config.gameExecutablePath = discovered.front();
+#ifdef __APPLE__
+            std::cout << "[MCDK] 配置中的游戏版本没有导入，本次使用最新版本："
+                      << MCDevTool::gameVersionName(config.gameExecutablePath) << '\n';
+#else
             std::cout << "[MCDK] 配置中的游戏路径无效，本次使用最新版本："
                       << MCDevTool::Utils::pathToGenericUtf8(config.gameExecutablePath) << '\n';
+#endif
         }
         return config;
     }
@@ -447,13 +513,17 @@ namespace {
             config = loadRunConfig(options, configPath);
             if (config.automation.laneLevel) {
                 const auto& laneRoot = config.automation.laneRoot;
-                ensureIgnored(options.laneRootPath.empty() ? laneRoot.parent_path() : laneRoot);
-                mcdk::lane::prepare(MCDevTool::getAppDataPath(), laneRoot, *config.automation.laneLevel);
-                laneEntry.emplace(mcdk::lane::defaultEntryDirectory(), laneRoot);
-                config.automation.laneEntry = laneEntry->path();
-                // 之后 mcdk 计算的包目录、存档目录也走同一个入口，和游戏看到的路径一致。
-                MCDevTool::setAppDataPathOverride(config.automation.laneEntry);
+                mcdk::cli::enterLane(
+                    config,
+                    options.laneRootPath.empty() ? laneRoot.parent_path() : laneRoot,
+                    laneEntry
+                );
             }
+#ifdef __APPLE__
+            if (config.multiplayer.joinPort == 0) {
+                mcdk::detail::claimWorld(config, config.automation.sessionName);
+            }
+#endif
         } catch (const std::exception& exception) {
             std::cerr << "[ERROR] " << exception.what() << '\n';
             return ExitConfig;
@@ -474,6 +544,76 @@ namespace {
             std::cerr << "[ERROR] " << exception.what() << '\n';
             return ExitLaunch;
         }
+    }
+
+    std::string sessionNameOf(const RunOptions& options) {
+        return options.session.empty() ? std::string(DefaultSessionName) : options.session;
+    }
+
+    fs::path detachedLogPath(const RunOptions& options) {
+        return mcdk::sessionsDirectory(fs::current_path()) / (sessionNameOf(options) + ".log");
+    }
+
+    // 后台实例的参数：和这次的一样，另外指定日志文件。
+    std::vector<std::string>
+    detachedArguments(const RunOptions& options, const fs::path& configPath, const fs::path& logPath) {
+        using MCDevTool::Utils::pathToUtf8;
+        std::vector<std::string> arguments{"run"};
+        const auto               add = [&arguments](const char* option, const std::string& value) {
+            if (!value.empty()) {
+                arguments.insert(arguments.end(), {option, value});
+            }
+        };
+        add("--config", pathToUtf8(configPath));
+        add("--log-file", pathToUtf8(logPath));
+        add("--session", options.session);
+        for (const auto& expression : options.overrides) {
+            add("--set", expression);
+        }
+        add("--lane", options.lane);
+        add("--lane-root", pathToUtf8(options.laneRootPath));
+        add("--join", options.join);
+        if (options.background) {
+            arguments.emplace_back("--background");
+        }
+        if (options.hotReload) {
+            arguments.emplace_back("--hot-reload");
+        }
+        return arguments;
+    }
+
+    // 等后台实例写下会话记录，打印会话信息。它先退出了就返回它的退出码；exited 在它还运行时返回空。
+    int awaitDetached(const RunOptions& options, std::uint32_t pid, const std::function<std::optional<int>()>& exited) {
+        const auto recordPath = mcdk::sessionRecordPath(fs::current_path(), sessionNameOf(options));
+        // 加入别人的存档时，后台实例要先等主机打开存档，最多 120 秒。
+        const auto deadline = Clock::now() + std::chrono::seconds(options.join.empty() ? 60 : 150);
+        int        exitCode = ExitTimeout;
+        while (Clock::now() < deadline) {
+            if (const auto record = mcdk::readSessionRecord(recordPath); record && record->mcdkPid == pid) {
+                printJson(sessionToJson(*record));
+                return ExitOk;
+            }
+            if (const auto code = exited()) {
+                exitCode = *code;
+                break;
+            }
+            std::this_thread::sleep_for(PollInterval);
+        }
+        if (exitCode != ExitOk) {
+            // 原因在后台实例的日志里，把其中的错误行直接转出来，调用方不必再去翻日志。
+            const auto    logPath = detachedLogPath(options);
+            std::ifstream input(logPath, std::ios::binary);
+            for (std::string line; std::getline(input, line);) {
+                if (line.ends_with('\r')) {
+                    line.pop_back();
+                }
+                if (line.starts_with("[ERROR]")) {
+                    std::cerr << line << '\n';
+                }
+            }
+            std::cerr << "[ERROR] 后台启动失败，完整日志见 " << MCDevTool::Utils::pathToGenericUtf8(logPath) << '\n';
+        }
+        return exitCode;
     }
 
 #ifdef _WIN32
@@ -502,30 +642,12 @@ namespace {
     }
 
     int runDetached(const RunOptions& options, const fs::path& configPath) {
-        const auto name    = options.session.empty() ? std::string(DefaultSessionName) : options.session;
-        const auto project = fs::current_path();
-        const auto logPath = mcdk::sessionsDirectory(project) / (name + ".log");
+        const auto logPath = detachedLogPath(options);
         fs::create_directories(logPath.parent_path());
 
-        auto command = quoteArgument(currentExecutablePath()) + L" run --config " + quoteArgument(configPath.wstring())
-                     + L" --log-file " + quoteArgument(logPath.wstring());
-        if (!options.session.empty()) {
-            command += L" --session " + quoteArgument(fs::u8path(options.session).wstring());
-        }
-        for (const auto& expression : options.overrides) {
-            command += L" --set " + quoteArgument(fs::u8path(expression).wstring());
-        }
-        if (!options.lane.empty()) {
-            command += L" --lane " + quoteArgument(fs::u8path(options.lane).wstring());
-        }
-        if (!options.laneRootPath.empty()) {
-            command += L" --lane-root " + quoteArgument(options.laneRootPath.wstring());
-        }
-        if (options.background) {
-            command += L" --background";
-        }
-        if (options.hotReload) {
-            command += L" --hot-reload";
+        auto command = quoteArgument(currentExecutablePath());
+        for (const auto& argument : detachedArguments(options, configPath, logPath)) {
+            command += L" " + quoteArgument(fs::u8path(argument).wstring());
         }
 
         // 后台实例自己把输出写进轮转日志，这里只给它 NUL。
@@ -584,38 +706,15 @@ namespace {
         }
         CloseHandle(process.hThread);
 
-        const auto recordPath = mcdk::sessionRecordPath(project, name);
-        const auto deadline   = Clock::now() + std::chrono::seconds(60);
-        int        exitCode   = ExitTimeout;
-        while (Clock::now() < deadline) {
-            if (const auto record = mcdk::readSessionRecord(recordPath);
-                record && record->mcdkPid == process.dwProcessId) {
-                printJson(sessionToJson(*record));
-                exitCode = ExitOk;
-                break;
+        const int exitCode = awaitDetached(options, process.dwProcessId, [&process]() -> std::optional<int> {
+            if (WaitForSingleObject(process.hProcess, 0) != WAIT_OBJECT_0) {
+                return std::nullopt;
             }
-            if (WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0) {
-                DWORD childExit = ExitLaunch;
-                GetExitCodeProcess(process.hProcess, &childExit);
-                exitCode = static_cast<int>(childExit);
-                break;
-            }
-            std::this_thread::sleep_for(PollInterval);
-        }
+            DWORD childExit = ExitLaunch;
+            GetExitCodeProcess(process.hProcess, &childExit);
+            return static_cast<int>(childExit);
+        });
         CloseHandle(process.hProcess);
-        if (exitCode != ExitOk) {
-            // 原因在后台实例的日志里，把其中的错误行直接转出来，调用方不必再去翻日志。
-            std::ifstream input(logPath, std::ios::binary);
-            for (std::string line; std::getline(input, line);) {
-                if (line.ends_with('\r')) {
-                    line.pop_back();
-                }
-                if (line.starts_with("[ERROR]")) {
-                    std::cerr << line << '\n';
-                }
-            }
-            std::cerr << "[ERROR] 后台启动失败，完整日志见 " << MCDevTool::Utils::pathToGenericUtf8(logPath) << '\n';
-        }
         return exitCode;
     }
 
@@ -628,8 +727,30 @@ namespace {
         }
     }
 #else
-    int runDetached(const RunOptions&, const fs::path&) { throw std::runtime_error("当前平台不支持 --detach"); }
-    void terminateGame(const mcdk::SessionRecord&) { throw std::runtime_error("当前平台不支持 stop"); }
+    int runDetached(const RunOptions& options, const fs::path& configPath) {
+        const auto logPath = detachedLogPath(options);
+        fs::create_directories(logPath.parent_path());
+
+        auto arguments = detachedArguments(options, configPath, logPath);
+        arguments.insert(arguments.begin(), mcdk::detail::currentExecutablePath().string());
+        // 后台实例自成会话，自己把输出写进轮转日志；调用方的管道一个都不继承，否则调用方会一直等到实例退出。
+        const int child = mcdk::detail::spawnProcess(arguments, {});
+        return awaitDetached(options, static_cast<std::uint32_t>(child), [child]() -> std::optional<int> {
+            int status = 0;
+            if (::waitpid(child, &status, WNOHANG) != child) {
+                return std::nullopt;
+            }
+            return WIFEXITED(status) ? WEXITSTATUS(status) : static_cast<int>(ExitLaunch);
+        });
+    }
+
+    // 由运行中的 mcdk 让游戏存档退出：停在断点上的游戏要先放开，只有它做得到。
+    void terminateGame(const mcdk::SessionRecord& record) {
+        mcdk::requestSessionStop(fs::current_path(), record.name);
+        if (record.mcdkPid > 1) {
+            ::kill(static_cast<pid_t>(record.mcdkPid), SIGTERM);
+        }
+    }
 #endif
 
     int runCommand(RunOptions options) {
@@ -644,6 +765,9 @@ namespace {
             }
             if (options.session.empty() && (!options.lane.empty() || !options.laneRoot.empty())) {
                 throw std::runtime_error("--lane 和 --lane-root 需要配合 --session 使用");
+            }
+            if (!options.join.empty() && (options.session.empty() || options.join == options.session)) {
+                throw std::runtime_error("--join 需要配合 --session 使用，并且不能加入自己");
             }
             // --config 等相对路径相对调用者所在目录，要赶在切到 --project 之前解析。
             if (!options.config.empty()) {
@@ -671,7 +795,7 @@ namespace {
             return reportUsage("--set 的配置键不存在：" + joinNames(described), "run");
         }
         options.fingerprint = runFingerprint(options, configPath);
-        const auto name     = options.session.empty() ? std::string(DefaultSessionName) : options.session;
+        const auto name     = sessionNameOf(options);
         if (options.reuse) {
             const auto record = mcdk::readSessionRecord(mcdk::sessionRecordPath(fs::current_path(), name));
             if (record && mcdk::isSessionAlive(*record) && !startedByEditor(*record)) {
@@ -694,21 +818,31 @@ namespace {
         }
     }
 
+#ifdef __APPLE__
+    constexpr auto GameConfigKey = "macos_game_version";
+#else
+    constexpr auto GameConfigKey = "game_executable_path";
+#endif
+
     // 本机找到的 modpc，新版本在前；标出工程配置当前用的是哪个。
     int gamesCommand(const SessionOptions& options) {
         enterProject(options.project);
         std::string configured;
         if (const auto config = mcdk::plugin_host::detail::readConfigJson(fs::current_path() / ".mcdev.json");
             config && config->is_object()) {
-            configured = config->value("game_executable_path", std::string{});
+            configured = config->value(GameConfigKey, std::string{});
         }
-        const auto configuredPath = fs::u8path(configured);
-        std::error_code ignored;
         const auto& paths = MCDevTool::autoMatchGameExePaths();
-        auto        games = Json::array();
+#ifdef __APPLE__
+        const auto configuredPath = MCDevTool::MacOS::gameLibrary(MCDevTool::MacOS::gamesDirectory() / configured);
+#else
+        const auto configuredPath = fs::u8path(configured);
+#endif
+        std::error_code ignored;
+        auto            games = Json::array();
         for (std::size_t index = 0; index < paths.size(); ++index) {
             games.push_back({
-                {"version", MCDevTool::Utils::pathToUtf8(paths[index].parent_path().filename())},
+                {"version", MCDevTool::gameVersionName(paths[index])},
                 {"path", MCDevTool::Utils::pathToGenericUtf8(paths[index])},
                 {"latest", index == 0},
                 {"configured", !configured.empty() && fs::equivalent(paths[index], configuredPath, ignored)},
@@ -720,7 +854,11 @@ namespace {
             {"games", std::move(games)},
         });
         if (paths.empty()) {
+#ifdef _WIN32
             std::cerr << "[ERROR] 没有找到 modpc：各磁盘根目录下都没有 MCStudioDownload\\game\\MinecraftPE_Netease\n";
+#else
+            std::cerr << "[ERROR] " << mcdk::noGameMessage() << '\n';
+#endif
             return ExitConfig;
         }
         return ExitOk;
@@ -830,7 +968,11 @@ namespace {
             auto       current = target;
             while (mcdk::isSessionAlive(current)) {
                 if (Clock::now() >= deadline) {
-                    std::cerr << "[ERROR] 等待会话退出超时：" << target.name << '\n';
+                    std::cerr << "[ERROR] 等待会话退出超时：" << target.name
+#ifdef __APPLE__
+                              << "。再执行一次 mcdk stop 会强制结束它，最近的改动可能丢失"
+#endif
+                              << '\n';
                     return ExitTimeout;
                 }
                 std::this_thread::sleep_for(PollInterval);
@@ -877,7 +1019,7 @@ namespace {
                     MCDevTool::removeAllNoFollow(world);
                     result["removedWorld"] = MCDevTool::Utils::pathToGenericUtf8(world);
                 }
-            } else {
+            } else if (!record) {
                 std::cerr << "[WARN] 找不到会话记录，真实存档目录里名字以 " << suffix << " 结尾的存档需要手动删除\n";
             }
         }
@@ -1468,6 +1610,9 @@ namespace mcdk::cli {
                    );
                },
                "窗口左上角的位置，单位是像素，如 0,40"
+#ifdef __APPLE__
+               "。不写时自动避开别的游戏窗口，让每个都露出来"
+#endif
         )
             ->type_name("X,Y");
         run->add_flag(
@@ -1476,6 +1621,14 @@ namespace mcdk::cli {
             "保存文件就自动热更新。默认关闭：改完代码用 mcdk call reload_scripts 重载并拿到结果，"
             "避免同一工程的多个会话被一次保存一起带动、模块被重复执行"
         );
+#ifdef __APPLE__
+        run->add_option(
+               "--join",
+               runOptions.join,
+               "加入另一个会话开着的存档，两个客户端联机；default 指不带 --session 的那个游戏"
+        )
+            ->type_name("NAME");
+#endif
         run->add_option("--log-file", runOptions.logFile)->group("");
         run->footer(std::string(LaneHelp) + ExitCodeHelp);
 
@@ -1512,8 +1665,19 @@ namespace mcdk::cli {
         );
 
         SessionOptions gamesOptions;
-        auto*          games = app.add_subcommand("games", "列出本机安装的 modpc 版本");
+        auto*          games = app.add_subcommand("games", "列出本机的游戏版本");
         addProjectOption(games, gamesOptions.project);
+#ifdef __APPLE__
+        std::string gameApk;
+        auto*       gamesInstall = games->add_subcommand("install", "从网易「手机版测试工具」的 APK 导入游戏");
+        gamesInstall->add_option("apk", gameApk, "APK 文件")->required();
+        games->footer(
+            "Mac 上运行的是网易「手机版测试工具」，到 https://mcdev.webapp.163.com 下载 APK，导入一次即可。\n"
+            "列表里新版本在前，configured 是工程 .mcdev.json 里的 macos_game_version；没有指定时用最新的。\n"
+            "只换这一次：mcdk run --set macos_game_version=<版本>\n\n"
+            + std::string(ExitCodeHelp)
+        );
+#else
         games->footer(
             "从各磁盘根目录下的 MCStudioDownload\\game\\MinecraftPE_Netease\\<版本>\\Minecraft.Windows.exe 查找，新版本在前。\n"
             "configured 是工程 .mcdev.json 里的 game_executable_path，configuredExists 表示它是否还存在。\n"
@@ -1521,6 +1685,7 @@ namespace mcdk::cli {
             "  mcdk run --set game_executable_path=<path>\n\n"
             + std::string(ExitCodeHelp)
         );
+#endif
 
         SessionOptions waitOptions{.timeoutSeconds = 120};
         std::string    waitState = "ready";
@@ -1617,6 +1782,13 @@ namespace mcdk::cli {
             if (help->parsed()) {
                 return helpCommand(app, helpProject, helpTopic);
             }
+#ifdef __APPLE__
+            if (gamesInstall->parsed()) {
+                const auto version = MCDevTool::gameVersionName(mcdk::importGame(gameApk));
+                printJson(Json{{"version", version}});
+                return ExitOk;
+            }
+#endif
             if (run->parsed()) {
                 return runCommand(runOptions);
             }

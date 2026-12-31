@@ -20,12 +20,12 @@ namespace mcdk {
     namespace {
         using Clock = std::chrono::steady_clock;
 
+#ifdef _WIN32
         constexpr DWORD ScanIntervalMs = 50;
         constexpr DWORD UserInputGapMs = 400;
         // 游戏在主窗口出现前后会自己抢前台；这段时间里不管用户有没有输入都交还。
         constexpr auto LaunchPhase = std::chrono::seconds(5);
 
-#ifdef _WIN32
         DWORD windowPid(HWND window) {
             DWORD pid = 0;
             GetWindowThreadProcessId(window, &pid);

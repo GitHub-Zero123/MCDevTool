@@ -25,6 +25,11 @@
 #include <windows.h>
 
 #include <mcdev_lane_shim.h>
+#else
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 namespace mcdk::lane {
@@ -139,6 +144,23 @@ namespace mcdk::lane {
         if (level == Level::Full) {
             return;
         }
+#ifdef __APPLE__
+        // 每个会话一份完整的数据目录，引擎资源是写时复制，几乎不占空间。游戏数据库同一时间只能由一个进程打开，
+        // 所以不像 Windows 那样共享缓存：设置首次复制一份，只有 addons 级别的存档指回真实目录。
+        const auto settings = fs::path("games/com.netease/minecraftpe/options.txt");
+        if (fs::is_regular_file(real / settings) && !pathExists(lane / settings)) {
+            fs::create_directories((lane / settings).parent_path());
+            seedFile(real / settings, lane / settings);
+        }
+        if (level == Level::Addons) {
+            fs::create_directories(real / "minecraftWorlds");
+            shareDirectory(real / "minecraftWorlds", lane / "minecraftWorlds");
+        }
+        fs::create_directories(lane / "minecraftWorlds");
+        fs::create_directories(lane / "games" / "com.netease" / "behavior_packs");
+        fs::create_directories(lane / "games" / "com.netease" / "resource_packs");
+        return;
+#endif
 
         // 包目录始终独享：mcdk 每次启动都会清空并重建它们。
         const auto packsReal = real / "games" / "com.netease";
@@ -162,7 +184,7 @@ namespace mcdk::lane {
     std::size_t pathSegments(const fs::path& path) {
         std::size_t count = 0;
         for (const auto& part : fs::absolute(path).lexically_normal()) {
-            if (!part.empty() && part != part.root_directory() && part.native() != L"\\" && part.native() != L"/") {
+            if (!part.empty() && part != part.root_directory() && part != fs::path("\\") && part != fs::path("/")) {
                 ++count;
             }
         }
@@ -275,10 +297,76 @@ namespace mcdk::lane {
         }
     }
 #else
-    fs::path defaultEntryDirectory() { throw std::runtime_error("Lane 仅支持 Windows"); }
-    EntrySlot::EntrySlot(const fs::path&, const fs::path&) { throw std::runtime_error("Lane 仅支持 Windows"); }
-    EntrySlot::~EntrySlot() = default;
-    void sweepEntries(const fs::path&) {}
+    // 路径层数没有限制，但引擎的服务端会把路径按 GBK 转码，数据目录里有中文时脚本一个都不加载，也不报错。
+    // 所以 Lane 路径含非 ASCII 字符时，同样经由一个入口链接访问；槽位用文件锁占用，进程退出时由内核释放。
+    namespace {
+        constexpr int EntrySlotCount = 64;
+
+        bool isAscii(const fs::path& path) {
+            return std::ranges::all_of(path.native(), [](const auto character) {
+                return static_cast<unsigned char>(character) < 0x80;
+            });
+        }
+
+        // 占到就返回描述符，否则返回 -1。
+        int tryLock(const fs::path& directory, int slot) {
+            const auto file       = directory / (std::to_string(slot) + ".lock");
+            const int  descriptor = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+            if (descriptor >= 0 && ::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+                ::close(descriptor);
+                return -1;
+            }
+            return descriptor;
+        }
+    } // namespace
+
+    fs::path defaultEntryDirectory() {
+        const char* home = std::getenv("HOME");
+        return fs::path(home != nullptr ? home : "/tmp") / ".mcdk-lanes";
+    }
+
+    EntrySlot::EntrySlot(const fs::path& directory, const fs::path& root) : mPath(root) {
+        if (isAscii(root)) {
+            return;
+        }
+        fs::create_directories(directory);
+        for (int slot = 0; slot < EntrySlotCount; ++slot) {
+            const int descriptor = tryLock(directory, slot);
+            if (descriptor < 0) continue;
+            const auto path = directory / std::to_string(slot);
+            // 槽位上是真实目录说明不是 mcdk 建的，绝不删除。
+            if (pathExists(path) && !isLink(path)) {
+                ::close(descriptor);
+                continue;
+            }
+            if (!MCDevTool::createDirectoryJunction(root, path)) {
+                ::close(descriptor);
+                throw std::runtime_error("无法创建 Lane 入口：" + utf8(path));
+            }
+            mLock = descriptor;
+            mPath = path;
+            sweepEntries(directory);
+            return;
+        }
+        throw std::runtime_error("没有空闲的 Lane 入口槽位：" + utf8(directory));
+    }
+
+    EntrySlot::~EntrySlot() {
+        if (mLock >= 0) {
+            ::close(mLock);
+        }
+    }
+
+    void sweepEntries(const fs::path& directory) {
+        for (int slot = 0; slot < EntrySlotCount; ++slot) {
+            const auto path = directory / std::to_string(slot);
+            if (!isLink(path)) continue;
+            if (const int descriptor = tryLock(directory, slot); descriptor >= 0) {
+                MCDevTool::removeAllNoFollow(path);
+                ::close(descriptor);
+            }
+        }
+    }
 #endif
 
     fs::path shimPath(const fs::path& executableDirectory) { return executableDirectory / "mcdev-lane-shim.dll"; }

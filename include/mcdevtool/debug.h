@@ -18,6 +18,7 @@
 namespace MCDevTool::Debug {
     inline constexpr uint16_t IPC_JSON_REQUEST_TYPE  = 100;
     inline constexpr uint16_t IPC_JSON_RESPONSE_TYPE = 101;
+    inline constexpr uint16_t IPC_JSON_EVENT_TYPE    = 102;
 
     struct IPCJsonResult {
         bool        success   = false; // 仅表示 IPC request/response 是否成功完成，不代表业务 ok 字段
@@ -69,6 +70,9 @@ namespace MCDevTool::Debug {
         // 第三个参数是本次变化的那个客户端的对端端口，取不到时为 0。
         void setClientCountChangedCallback(std::function<void(std::size_t, bool, unsigned short)> callback);
 
+        // 游戏主动发来的事件，形如 {"event": "...", ...}。回调跑在读线程上，要在 start 之前设置。
+        void setEventCallback(std::function<void(const nlohmann::json&)> callback);
+
         std::atomic<bool>* getStopFlag();
 
         unsigned short getPort() const;
@@ -96,6 +100,7 @@ namespace MCDevTool::Debug {
         std::atomic<uint64_t>                               mNextJsonRequestId = 1;
         std::atomic<bool>                                   mStopFlag = false;
         std::function<void(std::size_t, bool, unsigned short)> mClientCountChanged;
+        std::function<void(const nlohmann::json&)>              mEventCallback;
         void notifyClientCountChanged(std::size_t count, bool connected, unsigned short port) const;
         bool sendMessageToOneClient(uint16_t messageType, const uint8_t* data, size_t length);
         bool sendBufferToSocket(void* socketPtr, const uint8_t* data, size_t length);

@@ -17,6 +17,11 @@ namespace mcdk {
         std::uint32_t exitCode = 0;
     };
 
+#ifdef __APPLE__
+    // 占住数据目录，正被另一个游戏使用时抛异常。要赶在清理包目录之前，否则会清掉正在运行的那个游戏的包。
+    void requireFreeDataDirectory();
+#endif
+
     // 阻塞到游戏退出。
     GameRunResult launchGameExe(
         const std::filesystem::path&                   executablePath,

@@ -144,6 +144,12 @@ namespace mcp {
 #ifdef _WIN32
         // Windows 的 SO_REUSEADDR 允许重复绑定已被占用的端口，端口冲突会被静默吞掉。
         http_server_->set_socket_options([](socket_t) {});
+#else
+        // httplib 缺省设置 SO_REUSEPORT，两个进程能同时监听一个端口而不报错。这里只允许重用刚释放的端口。
+        http_server_->set_socket_options([](socket_t socket) {
+            const int enabled = 1;
+            setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+        });
 #endif
 
         // 非阻塞模式在调用线程完成绑定，端口冲突才能作为返回值交给调用方。

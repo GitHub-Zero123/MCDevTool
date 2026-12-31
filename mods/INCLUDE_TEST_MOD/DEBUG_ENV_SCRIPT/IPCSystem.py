@@ -6,6 +6,7 @@ from . import WorldControl
 import socket
 import threading
 import json
+import sys
 import traceback
 
 def U16_BE(b):
@@ -22,6 +23,7 @@ def U32_BE(b):
 
 IPC_JSON_REQUEST_TYPE = 100
 IPC_JSON_RESPONSE_TYPE = 101
+IPC_JSON_EVENT_TYPE = 102
 
 
 def _U16_BE_BYTES(v):
@@ -101,7 +103,11 @@ class IPCSystem:
     def start(self):
         if self.sock or not self.port:
             return
-        threading.Thread(target=self._threadListenLoop).start()
+        listener = threading.Thread(target=self._threadListenLoop)
+        # 断点会停住所有正在执行模组代码的线程。这个线程要继续和 mcdk 通信，所以让调试器跳过它。
+        listener.pydev_do_not_trace = True
+        listener.is_pydev_daemon_thread = True
+        listener.start()
 
     def close(self):
         sock = None
@@ -156,7 +162,13 @@ class IPCSystem:
             else:
                 print("[IPCSystem] 未知的TypeID数据包：" + str(typeID))
         with self.mLock:
-            self.sock = None
+            # 重载存档时是 close() 主动断开的，新连接可能已经建好，不能清掉它。
+            lost = self.sock is sock
+            if lost:
+                self.sock = None
+        if lost:
+            # mcdk 不在了，不能让游戏一直停在断点上，否则它收到退出请求也不会存档退出。
+            RELEASE_DEBUGGER()
         print("[IPCSystem] 连接已关闭")
 
     def _sendJsonResponse(self, requestId, ok=True, result=None, error=None):
@@ -506,6 +518,17 @@ def JSON_RELOAD_SCRIPTS(params, callback):
         })
 
 
+def RELEASE_DEBUGGER():
+    # 撤掉断点，放开停住的线程。可以在通信线程里直接执行。
+    getattr(sys, "_mcdk_debugger_release", lambda: None)()
+
+
+def JSON_RELEASE_DEBUGGER(params, callback):
+    # 游戏停在断点时不处理退出请求，mcdk 结束游戏前先让它跑起来。
+    RELEASE_DEBUGGER()
+    callback({})
+
+
 def JSON_PING(params, callback):
     callback({
         "pong": True,
@@ -532,12 +555,18 @@ _IPCSYSTEM.updateHandlers(
 _IPCSYSTEM.updateJsonHandlers(
     {
         "ping": JSON_PING,
+        "release_debugger": JSON_RELEASE_DEBUGGER,
         "execute_code": JSON_EXECUTE_CODE,
         "reload_scripts": JSON_RELOAD_SCRIPTS,
         "mc_command": WorldControl.JSON_MC_COMMAND,
         "mc_world": WorldControl.JSON_MC_WORLD,
     }
 )
+
+def SEND_EVENT(name, **data):
+    # 游戏主动通知 mcdk，不等回复。
+    data["event"] = name
+    return _IPCSYSTEM.sendPacket(IPC_JSON_EVENT_TYPE, json.dumps(data))
 
 def ON_CLIENT_INIT():
     global _CL_GAME_COMP
@@ -553,6 +582,8 @@ def _ON_UI_READY(_=None):
         _IPCSYSTEM.start()
 
 def ON_CLIENT_EXIT():
+    global _CL_GAME_COMP
+    _CL_GAME_COMP = None
     _IPCSYSTEM.close()
 
 def ON_SERVER_INIT():

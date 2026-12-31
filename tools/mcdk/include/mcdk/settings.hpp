@@ -94,7 +94,7 @@ namespace mcdk {
         bool        preferPostInput = false;
         bool        requirePostInput = false; // 后台模式：mc_input 只允许 post
     };
-    // 由 mcdk run 设置，不读配置文件。无参启动全部保持默认。
+    // 由 mcdk run 或从编辑器启动时设置，不读配置文件。其余的无参启动全部保持默认。
     struct AutomationConfig {
         std::string sessionName;
         // mcdk 退出时带走游戏，避免留下无人管理的进程。
@@ -103,6 +103,9 @@ namespace mcdk {
         std::optional<lane::Level> laneLevel;
         std::filesystem::path      laneRoot;  // 工程里的 Lane 目录
         std::filesystem::path      laneEntry; // 游戏实际使用的入口，见 lane::EntrySlot
+#ifndef _WIN32
+        int laneEntryLock = -1; // 入口槽位的文件锁，由游戏接着持有
+#endif
         std::string                configFingerprint;
         std::string                launchSummary; // 启动参数 JSON，记进会话记录
         // 会话有人在用（从编辑器启动）：自动热更新等游戏窗口回到前台，不像自动化会话那样立即执行。
@@ -111,8 +114,15 @@ namespace mcdk {
         bool                       background = false;
     };
 
+    // 仅 macOS：同一台机器上的几个客户端联机。
+    struct MultiplayerConfig {
+        std::uint16_t joinPort = 0; // 主机的中转端口；不为 0 时加入主机的存档，不开自己的
+        std::string   guestTag;     // 和主机重名时接在玩家名后面
+    };
+
     struct UserConfig {
         std::filesystem::path         gameExecutablePath;
+        int                           macosFrameRate = 0; // 每秒最多几帧，0 由启动器看窗口的情况决定
         std::vector<UserModDirConfig> modDirectories;
         WorldProjectConfig            world;
         PlayerConfig                  player;
@@ -126,6 +136,7 @@ namespace mcdk {
         NeteaseConfig                 netease;
         McpServerConfig               mcpServer;
         AutomationConfig              automation;
+        MultiplayerConfig             multiplayer;
         GameLogProtocol               logProtocol = GameLogProtocol::Stdio;
         std::vector<PluginDeclaration> plugins;
     };

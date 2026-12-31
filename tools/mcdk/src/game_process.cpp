@@ -79,21 +79,27 @@
 
 #include "game_process/logging.hpp"
 #include "game_process/platform.hpp"
+#ifdef __APPLE__
+#include "game_process/macos_game.hpp"
+#include "game_process/macos_log.hpp"
+#include "game_process/macos_multiplayer.hpp"
+#endif
 
 using mcdk::printColoredAtomic;
 using mcdk::UserModDirConfig;
 using mcdk::UserStyleProcessor;
+#ifdef _WIN32
 using mcdk::detail::convertUtf16ToUtf8;
 using mcdk::detail::convertUtf8ToUtf16;
+using mcdk::detail::UniqueHandle;
+#endif
 using mcdk::detail::createGameLogHandlers;
 using mcdk::detail::currentExecutableDirectory;
 using mcdk::detail::debuggerAttachToProcess;
 using mcdk::detail::PipeReaderThreads;
 using mcdk::detail::SafaiaLogReceiver;
-using mcdk::detail::UniqueHandle;
 using ConsoleColor = mcdk::ConsoleColor;
 
-#ifdef _WIN32
 // 启动游戏可执行文件
 namespace mcdk {
 
@@ -182,7 +188,11 @@ mcdk::GameRunResult mcdk::launchGameExe(
     const bool             autoHotReloadShaders   = userConfig.hotReload.shaders;
     const bool             autoHotReloadMaterials = userConfig.hotReload.materials;
     const bool             autoHotReloadParticles = userConfig.hotReload.particles;
+#ifdef _WIN32
     const bool             useSafaiaLogs          = userConfig.logProtocol == GameLogProtocol::Safaia;
+#else
+    constexpr bool useSafaiaLogs = false; // 其他平台的输出都走管道
+#endif
     const auto&            mcpServerConfig        = userConfig.mcpServer;
     auto                   hostBridgeConfig       = mcdk::getEnvHostBridgeConfig();
     GameEnvironmentBuilder environment;
@@ -195,6 +205,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
     );
     environment.set(GameEnvironmentVariables::LogProtocol, useSafaiaLogs ? L"1" : L"0");
     const auto& laneLevel = userConfig.automation.laneLevel;
+#ifdef _WIN32
     if (laneLevel) {
         environment.set(MCDEV_LANE_ROOT_ENV, userConfig.automation.laneEntry.wstring());
         if (const wchar_t* trace = _wgetenv(L"MCDEV_LANE_TRACE"); trace != nullptr && *trace != L'\0') {
@@ -203,6 +214,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
         // 游戏的 Python 层与原生层看到同一个 AppData。
         environment.set(L"APPDATA", userConfig.automation.laneEntry.wstring());
     }
+#endif
     auto hotReloadDirs =
         modDirList != nullptr ? UserModDirConfig::toPathList(*modDirList) : std::vector<std::filesystem::path>();
     const bool enableResourceHotReload =
@@ -231,6 +243,10 @@ mcdk::GameRunResult mcdk::launchGameExe(
     bool enableAnyHotReload = enablePyHotReload || enableUiHotReload || enableShaderHotReload || enableMaterialHotReload
                            || enableParticleHotReload;
     bool enableIPC     = mcpServerConfig.enabled || enableAnyHotReload || hostBridgeConfig.enabled;
+#ifdef __APPLE__
+    // 重载存档要靠 mcdk 接应，见 scheduleWorldReopen。
+    enableIPC = enableIPC || userConfig.includeDebugMod;
+#endif
     bool needLogBuffer = false;
 
     // 游戏启动前的唯一否决点。刻意放在所有子系统搭起来之前：此处返回不需要
@@ -277,7 +293,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
     auto& particleReloadTask = session.particleReloadTask();
     auto& styleProcessor     = session.styleProcessor();
     auto& hostBridgeTask     = session.hostBridgeTask();
-    // mcdk run 的会话记录。无参启动没有它，也不留下任何文件。
+    // 会话记录。不是从编辑器启动的无参启动没有它，也不留下任何文件。
     std::shared_ptr<mcdk::SessionRecordWriter> sessionRecord;
     // 后台模式看守游戏窗口，进出存档时游戏可能再次抢前台。
     const auto backgroundGuard =
@@ -288,10 +304,10 @@ mcdk::GameRunResult mcdk::launchGameExe(
             mcdk::sessionRecordPath(std::filesystem::current_path(), name),
             mcdk::SessionRecord{
                    .name            = name,
-                   .mcdkPid         = GetCurrentProcessId(),
+                   .mcdkPid         = mcdk::detail::currentProcessId(),
                    .mcdkStartTime   = mcdk::currentProcessStartTime(),
                    .worldFolderName = userConfig.world.folderName,
-                   .mcpHost         = mcpServerConfig.enabled ? mcpServerConfig.serverIp : std::string{},
+                   .mcpHost         = mcpServerConfig.enabled ? mcdk::localConnectAddress(mcpServerConfig.serverIp) : std::string{},
                    .mcpPort         = mcpServerConfig.enabled ? mcpServerConfig.serverPort : 0,
                    .lane            = laneLevel ? std::string(mcdk::lane::levelName(*laneLevel)) : std::string{},
                    .laneRoot        = laneLevel ? MCDevTool::Utils::pathToGenericUtf8(userConfig.automation.laneRoot)
@@ -306,7 +322,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
     // 里就可能要读 mcdk.info，而那个事件就在几十行之后。此刻游戏进程还没创建，
     if (!mcdk::plugin_host::instance().empty()) {
         mcdk::plugin_host::SessionBinding binding;
-        binding.facts.mcdkPid    = GetCurrentProcessId();
+        binding.facts.mcdkPid    = mcdk::detail::currentProcessId();
         binding.facts.mcpPort    = static_cast<std::uint16_t>(mcpServerConfig.serverPort);
         binding.facts.mcpEnabled = mcpServerConfig.enabled;
         binding.facts.mcpIp      = mcpServerConfig.serverIp;
@@ -915,13 +931,24 @@ mcdk::GameRunResult mcdk::launchGameExe(
     styleProcessor.setOutputCallback(printColoredAtomic);
     hostBridgeTask.setOutputCallback(printColoredAtomic);
 
+#ifdef __APPLE__
+    const auto worldsOpened = std::make_shared<std::atomic<int>>(0); // 存档打开过几次
+#endif
     if (enableIPC) {
         // 插件侧的 mcdk.ipc.client.*。DebugIPCServer 在 mcdevtool 层，不认识插件系统，
         // 所以由它提供钩子、这里负责发事件。回调跑在 accept / 客户端读线程上。
         ipcServer->setClientCountChangedCallback(
             [tracker = session.gameLifecycle(),
              sessionRecord,
+#ifdef __APPLE__
+             worldsOpened,
+#endif
              backgroundGuard](std::size_t clientCount, bool connected, unsigned short peerPort) {
+#ifdef __APPLE__
+                if (connected && clientCount == 1) {
+                    ++*worldsOpened;
+                }
+#endif
                 const auto eventId = connected ? mcdk::plugin_host::EventId::IpcClientConnected
                                                : mcdk::plugin_host::EventId::IpcClientDisconnected;
                 MCDK_EMIT(eventId, [clientCount, peerPort] {
@@ -943,12 +970,20 @@ mcdk::GameRunResult mcdk::launchGameExe(
                 }
             }
         );
+#ifdef __APPLE__
+        ipcServer->setEventCallback([profilerGamePid](const nlohmann::json& event) {
+            if (event.value("event", nlohmann::json()) == "reopen_world") {
+                mcdk::detail::scheduleWorldReopen(static_cast<int>(profilerGamePid->load(std::memory_order_acquire)));
+            }
+        });
+#endif
         ipcServer->start();
         const int port = ipcServer->getPort();
         printColoredAtomic("[MCDK] IPC Bridge listening on port " + std::to_string(port), ConsoleColor::Green);
         environment.set(GameEnvironmentVariables::DebugIpcPort, std::to_wstring(port));
     }
 
+#ifdef _WIN32
     STARTUPINFOW        si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
 
@@ -1175,6 +1210,50 @@ mcdk::GameRunResult mcdk::launchGameExe(
             throw;
         }
     }
+#elif defined(__APPLE__)
+    // 地址经环境变量传给游戏里的 AndroidDebugger.py。
+    const auto ptvsdConfig = mcdk::resolvePtvsdConfig(userConfig.ptvsdDebugger);
+    const bool debugging   = ptvsdConfig.enabled;
+    if (debugging) {
+        environment.setUtf8(L"MCDEV_PTVSD_IP", ptvsdConfig.ip);
+        if (mcdk::getEnvIsPluginEnv()) {
+            environment.setUtf8(L"MCDEV_PTVSD_WAIT", "10"); // 编辑器在端口打开后一两秒内就会附加
+        }
+        environment.setUtf8(L"MCDEV_PTVSD_PORT", std::to_string(ptvsdConfig.port));
+        printColoredAtomic(
+            "[MCDK] ptvsd 调试已启用: " + ptvsdConfig.ip + ":" + std::to_string(ptvsdConfig.port),
+            ConsoleColor::Cyan
+        );
+    }
+    const auto engineLogPath = MCDevTool::getAppDataPath() / "logs" / "engine.log";
+    if (sessionRecord) {
+        // 上次停止留下的记号不能算到这一次头上。
+        (void)mcdk::takeSessionStopRequest(std::filesystem::current_path(), userConfig.automation.sessionName);
+    }
+    // 没有加载调试模组时无从得知存档开了没有，当作开着。
+    const mcdk::detail::Multiplayer multiplayer(userConfig, [ipcServer, enableIPC, worldsOpened] {
+        return !enableIPC ? 1 : ipcServer->getClientCount() > 0 ? worldsOpened->load() : 0;
+    });
+
+    const mcdk::detail::MacLaunchRequest request{
+        .library     = exePath,
+        .environment = std::move(environment).build(),
+        .packs       = linkedPacks,
+        .multiplayer = &multiplayer,
+        .debugger    = debugging,
+    };
+    mcdk::detail::MacGame game(request, userConfig);
+
+    const std::uint32_t pid = game.pid();
+    printColoredAtomic(
+        "[MCDK] 游戏 " + MCDevTool::gameVersionName(exePath) + "，数据目录 "
+            + MCDevTool::Utils::pathToGenericUtf8(MCDevTool::getMinecraftDataPath()) + "，完整日志 "
+            + MCDevTool::Utils::pathToGenericUtf8(engineLogPath),
+        ConsoleColor::Cyan
+    );
+#else
+#error "mcdk 目前支持 Windows 和 macOS"
+#endif
     // 把进程 id 分发给 profiler、样式处理器与 MCP 服务
     session.onGameProcessStarted(pid);
     if (backgroundGuard) {
@@ -1205,7 +1284,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
             };
         });
         hostBridgeTask.setSessionInfo({
-            .mcdkPid                = GetCurrentProcessId(),
+            .mcdkPid                = mcdk::detail::currentProcessId(),
             .minecraftPid           = pid,
             .gameIpcPort            = enableIPC ? ipcServer->getPort() : std::uint16_t{0},
             .debugCapabilityEnabled = debugCapabilityEnabled,
@@ -1219,16 +1298,20 @@ mcdk::GameRunResult mcdk::launchGameExe(
     }
     hostBridgeTask.start();
 
+#ifdef _WIN32
     // 父进程不需要写端
     outWrite.reset();
     errWrite.reset();
+#endif
 
     auto logHandlers = createGameLogHandlers(needLogBuffer, logBuffer, errBuffer);
 
     // ===================== 用户配置后置处理 =====================
+#ifdef _WIN32
     if (safaiaReceiver) {
         safaiaReceiver->setLineHandlers(logHandlers.output, logHandlers.traceback);
     }
+#endif
     // 是否过滤非Python输出
     bool filterPython = userConfig.includeDebugMod;
     // 调试器端口（0为不启用）
@@ -1239,11 +1322,30 @@ mcdk::GameRunResult mcdk::launchGameExe(
         }
     }
 
+#ifdef __APPLE__
+    mcdk::detail::EngineLogFilter engineLog(logHandlers.output, logHandlers.traceback, filterPython, engineLogPath);
+    if (multiplayer.host()) {
+        // 等游戏回答时不能停下读日志，另起线程。
+        engineLog.onDisconnected([pid] {
+            std::thread([pid] { mcdk::detail::rejoinHost(static_cast<int>(pid)); }).detach();
+        });
+    }
+#endif
     // 启动两个线程并行读取（避免任何死锁）
     PipeReaderThreads pipeReaders;
+#ifdef _WIN32
     if (!useSafaiaLogs) {
         pipeReaders.start(outRead.get(), errRead.get(), filterPython, logHandlers.output, logHandlers.traceback);
     }
+#else
+    pipeReaders.start(
+        game.standardOutput(),
+        game.standardError(),
+        false,
+        [&engineLog](std::string line) { engineLog.addOutput(std::move(line)); },
+        [&engineLog](std::string line) { engineLog.addError(std::move(line)); }
+    );
+#endif
 
     if (debuggerPort > 0) {
         // 尝试启动mcdbg调试器附加（在官方调试器之前的历史产物）
@@ -1310,6 +1412,7 @@ mcdk::GameRunResult mcdk::launchGameExe(
         }
     }
     styleProcessor.start();
+#ifdef _WIN32
     // 等待子进程退出（子进程退出后会关闭写端，使 ReadFile 返回
     // ERROR_BROKEN_PIPE）
     if (safaiaReceiver) {
@@ -1338,6 +1441,26 @@ mcdk::GameRunResult mcdk::launchGameExe(
     if (!GetExitCodeProcess(processHandle.get(), &minecraftExitCode)) {
         minecraftExitCode = static_cast<DWORD>(-1);
     }
+#else
+    std::uint32_t minecraftExitCode = game.wait([&] {
+        worldsOpened->store(0); // 从现在起不再接受加入
+        // 停在断点上的游戏不处理退出请求，先放开它。
+        if (debugging && ipcServer->getClientCount() > 0) {
+            (void)ipcServer->requestJsonValue("release_debugger", nlohmann::json::object(), 2000);
+        }
+    });
+    if (minecraftExitCode != 0) {
+        printColoredAtomic(
+            "[MCDK] 游戏没有正常退出（" + std::to_string(minecraftExitCode) + "），原因见 "
+                + MCDevTool::Utils::pathToGenericUtf8(engineLogPath),
+            ConsoleColor::Red
+        );
+    }
+    if (sessionRecord
+        && mcdk::takeSessionStopRequest(std::filesystem::current_path(), userConfig.automation.sessionName)) {
+        minecraftExitCode = SessionStopExitCode;
+    }
+#endif
     if (const auto transition = session.gameLifecycle()->onMinecraftExited()) {
         mcdk::emitGameStateChanged(*transition);
     }
@@ -1365,11 +1488,12 @@ mcdk::GameRunResult mcdk::launchGameExe(
 
     // 等待读线程退出并关闭读端句柄
     pipeReaders.join();
+#ifdef __APPLE__
+    engineLog.finish();
+#endif
     // 放在最后：记录变成 exited 时端口已释放，同名会话可以马上重开。
     if (sessionRecord) {
         sessionRecord->finish(minecraftExitCode);
     }
     return {.started = true, .exitCode = minecraftExitCode};
 }
-
-#endif

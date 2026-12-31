@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.24)
 
 cmake_policy(SET CMP0091 NEW)
 
+# macOS 的最低版本，只在编译 macOS 版时有意义。std::format 用到的浮点转换从 13.3 开始提供。
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
+
 project(MC_DEV_TOOL_ROOT LANGUAGES CXX C)
 
 option(MC_DEV_TOOL_BUILD_TEST "BUILD TEST EXECUTABLE" OFF)
@@ -48,6 +51,10 @@ target_compile_features(mcdevtool_utils PRIVATE cxx_std_23)
 target_include_directories(mcdevtool_utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 add_library(mcdevtool_game_discovery STATIC src/game_discovery.cpp)
+if(APPLE)
+    target_sources(mcdevtool_game_discovery PRIVATE src/macos/macos.cpp)
+    target_link_libraries(mcdevtool_game_discovery PUBLIC "-framework ApplicationServices")
+endif()
 set_target_properties(mcdevtool_game_discovery PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(mcdevtool_game_discovery PRIVATE cxx_std_23)
 target_include_directories(mcdevtool_game_discovery PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -73,6 +80,15 @@ target_include_directories(mcdevtool PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(mcdevtool PUBLIC NBT mcdevtool_game_discovery)
 if(WIN32)
     target_link_libraries(mcdevtool PUBLIC d3d11 dwmapi windowsapp windowscodecs ole32)
+elseif(APPLE)
+    target_sources(mcdevtool PRIVATE
+        src/macos/launcher_control.cpp
+        src/macos/reload.cpp
+        src/macos/window_capture.cpp
+        src/macos/window_input.cpp
+        src/macos/window_style.cpp
+    )
+    target_link_libraries(mcdevtool PUBLIC "-framework CoreServices" "-framework CoreGraphics" "-framework ImageIO")
 endif()
 
 add_subdirectory(mods)

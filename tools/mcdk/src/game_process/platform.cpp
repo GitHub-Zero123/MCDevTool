@@ -4,6 +4,18 @@
 #include <stdexcept>
 #include <vector>
 
+#ifndef _WIN32
+#include <system_error>
+
+#include <fcntl.h>
+#include <spawn.h>
+#include <unistd.h>
+
+#include <mcdevtool/macos.h>
+
+extern char** environ;
+#endif
+
 #define _MCDEV_LOG_OUTPUT_ENDL "\n"
 
 #ifdef MCDEV_LOG_FORCE_FLUSH_ENDL
@@ -13,7 +25,12 @@
 
 namespace mcdk::detail {
 
-    std::filesystem::path currentExecutableDirectory() {
+    std::filesystem::path currentExecutableDirectory() { return currentExecutablePath().parent_path(); }
+
+#ifdef _WIN32
+    std::uint32_t currentProcessId() noexcept { return GetCurrentProcessId(); }
+
+    std::filesystem::path currentExecutablePath() {
         std::vector<wchar_t> buffer(512);
         while (true) {
             const auto written = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -21,13 +38,13 @@ namespace mcdk::detail {
                 throw std::runtime_error("GetModuleFileNameW failed");
             }
             if (written < buffer.size() - 1) {
-                return std::filesystem::path(std::wstring(buffer.data(), written)).parent_path();
+                return std::filesystem::path(std::wstring(buffer.data(), written));
             }
             buffer.resize(buffer.size() * 2);
         }
     }
 
-    void debuggerAttachToProcess(DWORD processId, int port) {
+    void debuggerAttachToProcess(std::uint32_t processId, int port) {
         std::string command;
         command.reserve(48);
         command.append("mcdbg.exe --pid ");
@@ -117,5 +134,68 @@ namespace mcdk::detail {
         );
         return utf8;
     }
+#else
+    std::uint32_t currentProcessId() noexcept { return static_cast<std::uint32_t>(::getpid()); }
+
+    std::filesystem::path currentExecutablePath() { return MCDevTool::MacOS::executablePath(); }
+
+    int spawnProcess(const std::vector<std::string>& arguments, const SpawnOptions& options) {
+        const auto pointers = [](const std::vector<std::string>& texts) {
+            std::vector<char*> result;
+            for (const auto& text : texts) {
+                result.push_back(const_cast<char*>(text.c_str()));
+            }
+            result.push_back(nullptr);
+            return result;
+        };
+        const auto argv = pointers(arguments);
+        const auto envp = pointers(options.environment);
+
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        const int standard[]{options.input, options.output, options.error};
+        for (int target = 0; target < 3; ++target) {
+            if (standard[target] < 0) {
+                posix_spawn_file_actions_addopen(&actions, target, "/dev/null", O_RDWR, 0);
+            } else if (standard[target] == target) {
+                posix_spawn_file_actions_addinherit_np(&actions, target);
+            } else {
+                posix_spawn_file_actions_adddup2(&actions, standard[target], target);
+            }
+        }
+        for (const int descriptor : options.inherited) {
+            posix_spawn_file_actions_addinherit_np(&actions, descriptor);
+        }
+        if (!options.directory.empty()) {
+            posix_spawn_file_actions_addchdir_np(&actions, options.directory.c_str());
+        }
+        posix_spawnattr_t attributes;
+        posix_spawnattr_init(&attributes);
+        posix_spawnattr_setflags(
+            &attributes,
+            POSIX_SPAWN_CLOEXEC_DEFAULT | (options.newSession ? POSIX_SPAWN_SETSID : 0)
+        );
+
+        pid_t     pid    = -1;
+        const int result = posix_spawn(
+            &pid,
+            argv.front(),
+            &actions,
+            &attributes,
+            argv.data(),
+            options.environment.empty() ? environ : envp.data()
+        );
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attributes);
+        if (result != 0) {
+            throw std::system_error(result, std::generic_category(), "无法启动 " + arguments.front());
+        }
+        return pid;
+    }
+
+    void debuggerAttachToProcess(std::uint32_t, int) {
+        std::cerr << "警告：modpc_debugger（mcdbg 注入）只能在 Windows 上使用，本次忽略。" << _MCDEV_LOG_OUTPUT_ENDL;
+    }
+#endif
 
 } // namespace mcdk::detail

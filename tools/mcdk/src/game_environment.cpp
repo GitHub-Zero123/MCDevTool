@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -158,3 +159,50 @@ namespace mcdk {
     }
 
 } // namespace mcdk
+#else
+#include <filesystem>
+
+extern char** environ;
+
+namespace mcdk {
+    namespace {
+        std::string narrow(std::wstring_view text) {
+            return std::filesystem::path(text).string(); // 转成 UTF-8
+        }
+
+        std::string_view variableName(std::string_view entry) { return entry.substr(0, entry.find('=')); }
+    } // namespace
+
+    GameEnvironmentBuilder& GameEnvironmentBuilder::set(std::wstring_view name, std::wstring value) {
+        return setUtf8(name, narrow(value));
+    }
+
+    GameEnvironmentBuilder& GameEnvironmentBuilder::setUtf8(std::wstring_view name, std::string_view value) {
+        const auto key = narrow(name);
+        if (key.empty() || key.find('=') != std::string::npos || key.find('\0') != std::string::npos
+            || value.find('\0') != std::string_view::npos) {
+            throw std::invalid_argument("Invalid game environment variable name or value.");
+        }
+        std::erase_if(mEntries, [&key](const std::string& entry) { return variableName(entry) == key; });
+        mEntries.push_back(key + "=" + std::string(value));
+        return *this;
+    }
+
+    GameEnvironmentBuilder::Block GameEnvironmentBuilder::build() && {
+        Block entries;
+        for (char** current = environ; *current != nullptr; ++current) {
+            const auto name = variableName(*current);
+            const bool overridden =
+                std::ranges::any_of(mEntries, [name](const std::string& entry) { return variableName(entry) == name; });
+            // MCDEV_ is private to MCDK unless a business layer explicitly adds it to this builder.
+            if (!name.starts_with("MCDEV_") && !overridden) {
+                entries.emplace_back(*current);
+            }
+        }
+        entries
+            .insert(entries.end(), std::make_move_iterator(mEntries.begin()), std::make_move_iterator(mEntries.end()));
+        return entries;
+    }
+
+} // namespace mcdk
+#endif

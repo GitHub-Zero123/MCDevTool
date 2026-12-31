@@ -19,6 +19,30 @@
 #include <windows.h>
 #endif
 
+namespace mcdk {
+
+    RotatingFile::RotatingFile(std::filesystem::path path, std::uintmax_t maxBytes)
+    : mPath(std::move(path)),
+      mMaxBytes(maxBytes),
+      mFile(mPath, std::ios::binary | std::ios::trunc) {}
+
+    void RotatingFile::write(std::string_view data) {
+        if (mWritten + data.size() > mMaxBytes && mWritten > 0) {
+            auto rotated  = mPath;
+            rotated      += ".1";
+            mFile.close();
+            std::error_code ignored;
+            std::filesystem::rename(mPath, rotated, ignored);
+            mFile.open(mPath, std::ios::binary | std::ios::trunc);
+            mWritten = 0;
+        }
+        mFile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        mFile.flush();
+        mWritten += data.size();
+    }
+
+} // namespace mcdk
+
 #ifdef _WIN32
 namespace mcdk {
 
@@ -30,24 +54,11 @@ namespace mcdk {
     };
 
     namespace {
-        void writeLoop(HANDLE readEnd, const std::filesystem::path& path, std::uintmax_t maxBytes) {
-            auto           rotated = path;
-            rotated += ".1";
-            std::ofstream  file(path, std::ios::binary | std::ios::trunc);
-            std::uintmax_t written = 0;
-            char           buffer[16 * 1024];
-            DWORD          count = 0;
+        void writeLoop(HANDLE readEnd, RotatingFile file) {
+            char  buffer[16 * 1024];
+            DWORD count = 0;
             while (ReadFile(readEnd, buffer, sizeof(buffer), &count, nullptr) && count > 0) {
-                if (written + count > maxBytes && written > 0) {
-                    file.close();
-                    std::error_code ignored;
-                    std::filesystem::rename(path, rotated, ignored);
-                    file.open(path, std::ios::binary | std::ios::trunc);
-                    written = 0;
-                }
-                file.write(buffer, count);
-                file.flush();
-                written += count;
+                file.write({buffer, count});
             }
         }
 
@@ -79,7 +90,7 @@ namespace mcdk {
         HANDLE errorEnd = nullptr;
         DuplicateHandle(GetCurrentProcess(), writeEnd, GetCurrentProcess(), &errorEnd, 0, FALSE, DUPLICATE_SAME_ACCESS);
         mState->readEnd = readEnd;
-        mState->writer  = std::thread(writeLoop, readEnd, mState->path, maxBytes);
+        mState->writer  = std::thread(writeLoop, readEnd, RotatingFile(mState->path, maxBytes));
 
         std::fflush(stdout);
         std::fflush(stderr);
@@ -105,6 +116,71 @@ namespace mcdk {
             mState->writer.join();
         }
         CloseHandle(mState->readEnd);
+    }
+
+} // namespace mcdk
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace mcdk {
+
+    struct RotatingOutputCapture::State {
+        std::filesystem::path path;
+        std::thread           writer;
+        int                   readEnd = -1;
+    };
+
+    namespace {
+        void writeLoop(int readEnd, RotatingFile file) {
+            char buffer[16 * 1024];
+            while (true) {
+                const auto count = ::read(readEnd, buffer, sizeof(buffer));
+                if (count > 0) {
+                    file.write({buffer, static_cast<std::size_t>(count)});
+                } else if (count == 0 || errno != EINTR) {
+                    return;
+                }
+            }
+        }
+    } // namespace
+
+    RotatingOutputCapture::RotatingOutputCapture(std::filesystem::path path, std::uintmax_t maxBytes)
+    : mState(std::make_unique<State>()) {
+        mState->path = std::move(path);
+        std::filesystem::create_directories(mState->path.parent_path());
+
+        int ends[2];
+        if (::pipe(ends) != 0) {
+            throw std::system_error(errno, std::generic_category(), "pipe");
+        }
+        ::fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+        mState->readEnd = ends[0];
+        mState->writer  = std::thread(writeLoop, ends[0], RotatingFile(mState->path, maxBytes));
+
+        std::fflush(stdout);
+        std::fflush(stderr);
+        ::dup2(ends[1], STDOUT_FILENO);
+        ::dup2(ends[1], STDERR_FILENO);
+        ::close(ends[1]);
+    }
+
+    RotatingOutputCapture::~RotatingOutputCapture() {
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        // 把 1、2 换成空设备，管道写端随之全部关闭，写线程读到 EOF 后退出。
+        if (const int null = ::open("/dev/null", O_WRONLY); null >= 0) {
+            ::dup2(null, STDOUT_FILENO);
+            ::dup2(null, STDERR_FILENO);
+            ::close(null);
+        }
+        if (mState->writer.joinable()) {
+            mState->writer.join();
+        }
+        ::close(mState->readEnd);
     }
 
 } // namespace mcdk

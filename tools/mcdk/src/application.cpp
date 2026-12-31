@@ -24,8 +24,13 @@
 
 #include <mcdevtool/env.h>
 #include <mcdevtool/level.h>
+#include <mcdevtool/macos.h>
 #include <mcdevtool/utils.h>
 #include <nlohmann/json.hpp>
+
+#ifdef __APPLE__
+#include "macos_games.hpp"
+#endif
 
 using mcdk::UserModDirConfig;
 
@@ -79,14 +84,23 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
             mcdk::tryUpdateUserGamePath(gameExePath);
             std::cout << "已更新配置文件中的游戏路径。\n";
         } else {
-            throw std::runtime_error("未能找到有效的游戏exe文件。");
+#ifdef __APPLE__
+            gameExePath = askForGame();
+#else
+            throw std::runtime_error(noGameMessage());
+#endif
         }
     }
 
     // 配置已完成解析与校验，插件可在此阶段读取它。
     mcdk::plugin_host::instance().advance(MCDK_STAGE_CONFIG);
 
+#ifdef __APPLE__
+    const bool _isSubprocessMode = false; // 第二个客户端也有自己的数据目录，照常准备
+    const bool joinsHost         = userConfig.multiplayer.joinPort != 0;
+#else
     auto _isSubprocessMode = mcdk::getEnvIsSubprocessMode();
+#endif
 
     // 插件可以改写存档设置（04-events.md §4.5）。子进程模式不处理存档，也就不问。
     // 没人改写时不拷贝配置。
@@ -103,6 +117,9 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
     }
     const UserConfig& config = pluginWorldConfig ? *pluginWorldConfig : userConfig;
 
+#ifdef __APPLE__
+    requireFreeDataDirectory();
+#endif
     // 存档级链接不碰全局目录，别的实例才不受影响。
     const bool linkToWorld = config.packLinkMode == PackLinkMode::World;
     if (!_isSubprocessMode && !linkToWorld) {
@@ -138,6 +155,20 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
     if (!linkToWorld) {
         linkPacks(MCDevTool::getGlobalPackRoots());
     }
+#ifdef __APPLE__
+    // 安卓引擎不看存档里的包清单，地图自带的包也得放进包目录才会加载。
+    for (const auto& pack : worldPacks) {
+        if (auto linked = MCDevTool::linkSourcePackToRuntimePack(pack.srcPath)) {
+            std::cout << "  World    \"" << linked.name << "\"  UUID=" << linked.uuid << "\n";
+            linkedPacks.push_back(std::move(linked));
+        }
+    }
+    if (joinsHost) {
+        // 访客用主机的存档，自己只需要装上同样的包。
+        const auto hotReloadPacks = mcdk::makeHotReloadPacks(linkedPacks, worldPacks);
+        return launchGameExe(gameExePath, "", config, &hotReloadModDirConfigs, &hotReloadPacks);
+    }
+#endif
     // 创建世界
     const auto& worldFolderName = config.world.folderName;
     const bool  resetWorld      = config.world.reset; // 若启用该参数 每次都会强制覆盖世界
@@ -169,6 +200,10 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
         }
     }
 
+#ifdef __APPLE__
+    mcdk::encodeWorldDatabase(worldsPath);
+#endif
+
     // 存档可能刚被重置，存档级链接要等它就绪后再建。
     if (linkToWorld) {
         linkPacks(mcdk::prepareWorldPackRoots(worldsPath));
@@ -184,6 +219,12 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
         // 环境变量覆写配置文件
         autoJoinGame = (envAutoJoin == 1);
     }
+#ifdef __APPLE__
+    if (!autoJoinGame) {
+        std::cout << "[MCDK] 安卓引擎的主菜单要登录网易账号，auto_join_game: false 不起作用，直接进入存档。\n";
+        autoJoinGame = true;
+    }
+#endif
     std::string targetBehJson = "netease_world_behavior_packs.json";
     std::string targetResJson = "netease_world_resource_packs.json";
     if (autoJoinGame) {
@@ -224,8 +265,12 @@ mcdk::GameRunResult mcdk::startGame(const UserConfig& userConfig) {
          }},
     };
 
-    auto defaultSkinPath =
-        MCDevTool::Utils::pathToGenericUtf8(gameExePath.parent_path() / "data/skin_packs/vanilla/steve.png");
+#ifdef __APPLE__
+    const auto gameAssets = MCDevTool::MacOS::gameDirectory(gameExePath) / "assets/assets";
+#else
+    const auto gameAssets = gameExePath.parent_path() / "data";
+#endif
+    auto defaultSkinPath = MCDevTool::Utils::pathToGenericUtf8(gameAssets / "skin_packs/vanilla/steve.png");
 
     if (config.player.skin) {
         auto skinPath = config.player.skin->path;
