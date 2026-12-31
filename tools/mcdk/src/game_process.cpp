@@ -348,6 +348,8 @@ mcdk::GameRunResult mcdk::launchGameExe(
             return mcdk::mc_profiler_mcp::handleRuntimeRequest(profilerRuntime->provider(), arguments);
         });
 
+        mcpServer.setGameRequester(mcdk::mc_game::makeIpcRequester(ipcServer));
+
         // 代码执行Handler
         mcpServer.setCodeExecuteHandler(
             [ipcServer](const std::string& code, bool isClient, bool directReturn) -> nlohmann::json {

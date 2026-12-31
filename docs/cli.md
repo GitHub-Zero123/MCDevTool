@@ -209,6 +209,19 @@ mcdk wait --session a --after 3
 - `mc_input` 只允许 `delivery=post`，传 `sendinput` 返回错误。转视角用 `turn` 步骤。
 - 配置里的 `always_on_top` 不生效。
 
+## 游戏命令与世界状态
+
+```bash
+mcdk call mc_command --session a --args '{"op":"/run","args":{"commands":["/time set day","/testfor @e[type=pig]"]}}'
+mcdk call mc_world --session a --args '{"op":"/state"}'
+mcdk call mc_world --session a --args '{"op":"/set","args":{"time":"noon","weather":"rain","rules":{"keep_inventory":true},"player":{"position":[0,-60,0]}}}'
+```
+
+- **`mc_command`** 执行游戏命令，`data.results` 每条命令一项 `{command, ok, output}`，`output` 是游戏自己的反馈文字。有命令失败时工具本身仍算成功，按失败条数 `data.failed` 判断。引擎对大多数失败的命令不给说明，这时附上该命令的语法 `usage`，或 `unknown_command: true`。
+- **`mc_world`** 的 `/state` 读取玩家、时间、天气、难度、游戏规则、种子和出生点；`/set` 写入后读回，没有生效的值列在 `data.not_applied`，空数组表示全部生效。
+
+两个工具都只用游戏内的 Python 接口，后台运行的游戏也能用。全部参数见 `{"op":"/help"}`。
+
 ## 脚本化
 
 需要多步、重复或要判断中间结果的测试，可以写 Python、PowerShell 等脚本串起 mcdk 命令：

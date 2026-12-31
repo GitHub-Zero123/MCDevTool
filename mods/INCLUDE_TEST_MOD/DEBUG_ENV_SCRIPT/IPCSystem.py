@@ -2,6 +2,7 @@
 import mod.server.extraServerApi as serverApi
 import mod.client.extraClientApi as clientApi
 from .Config import GET_DEBUG_IPC_PORT
+from . import WorldControl
 import socket
 import threading
 import json
@@ -533,6 +534,8 @@ _IPCSYSTEM.updateJsonHandlers(
         "ping": JSON_PING,
         "execute_code": JSON_EXECUTE_CODE,
         "reload_scripts": JSON_RELOAD_SCRIPTS,
+        "mc_command": WorldControl.JSON_MC_COMMAND,
+        "mc_world": WorldControl.JSON_MC_WORLD,
     }
 )
 
@@ -555,3 +558,4 @@ def ON_CLIENT_EXIT():
 def ON_SERVER_INIT():
     global _SR_GAME_COMP
     _SR_GAME_COMP = serverApi.GetEngineCompFactory().CreateGame(serverApi.GetLevelId())
+    WorldControl.ON_SERVER_INIT(_SR_GAME_COMP)

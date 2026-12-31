@@ -58,6 +58,11 @@ target_compile_features(mc_input_test PRIVATE cxx_std_23)
 target_link_libraries(mc_input_test PRIVATE mcdk_core)
 add_test(NAME mc-input COMMAND mc_input_test)
 
+add_executable(mc_game_tools_test mc_game_tools_test.cpp)
+target_compile_features(mc_game_tools_test PRIVATE cxx_std_23)
+target_link_libraries(mc_game_tools_test PRIVATE mcdk_core)
+add_test(NAME mc-game-tools COMMAND mc_game_tools_test)
+
 add_executable(config_override_test config_override_test.cpp)
 target_compile_features(config_override_test PRIVATE cxx_std_23)
 target_link_libraries(config_override_test PRIVATE mcdk_core)

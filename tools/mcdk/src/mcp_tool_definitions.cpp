@@ -279,6 +279,62 @@ In-place reload replaces modules one at a time, so after changing many files at 
         return tool;
     }
 
+    namespace {
+        // mc_command 与 mc_world 的参数和返回外层相同。
+        mcp::tool buildGameCommandTool(const char* name, const char* description, const char* operations) {
+            mcp::tool tool;
+            tool.name              = name;
+            tool.description       = description;
+            tool.parameters_schema = {
+                {"type", "object"},
+                {"required", Json::array({"op"})},
+                {"properties",
+                 {{"op", {{"type", "string"}, {"description", operations}}},
+                  {"args", {{"type", "object"}, {"description", "Strict operation-specific arguments."}}}}},
+                {"additionalProperties", false},
+            };
+            tool.output_schema = {
+                {"type", "object"},
+                {"required", Json::array({"ok", "op", "data", "error"})},
+                {"properties",
+                 {{"ok", {{"type", "boolean"}}},
+                  {"op", {{"type", "string"}}},
+                  {"data", {{"type", Json::array({"object", "null"})}}},
+                  {"error", {{"type", Json::array({"object", "null"})}}}}},
+                {"additionalProperties", false},
+            };
+            tool.annotations.read_only_hint   = false;
+            tool.annotations.destructive_hint = true;
+            tool.annotations.idempotent_hint  = false;
+            tool.annotations.open_world_hint  = true;
+            return tool;
+        }
+    } // namespace
+
+    mcp::tool buildMcCommandTool() {
+        return buildGameCommandTool(
+            "mc_command",
+            "Runs Minecraft commands in the open world and returns each one's success flag and feedback text.\n"
+            "Example: {op:'/run', args:{commands:['/time set day','/testfor @e[type=pig]']}}. Optional args: as "
+            "('player' = first player, default; a player name; or 'server'), stop_on_error, timeout_ms. "
+            "Up to 50 commands per call, leading slash optional. Call /help for the details.",
+            "/help or /run."
+        );
+    }
+
+    mcp::tool buildMcWorldTool() {
+        return buildGameCommandTool(
+            "mc_world",
+            "Reads or changes the state of the open world.\n"
+            "{op:'/state'} returns players (position, dimension, rotation, game mode, health), time, weather, "
+            "difficulty, game rules, seed, spawn and engine versions. {op:'/set', args:{time?, weather?, "
+            "difficulty?, game_mode?, rules?, spawn?, player?}} writes the values, returns the state read back and "
+            "lists every value that did not take effect in data.not_applied. Call /help for the accepted values. "
+            "For blocks, entities and items use execute_code.",
+            "/help, /state or /set."
+        );
+    }
+
     std::vector<mcp::tool> buildAllTools() {
         return {
             buildReadLogsTool(),
@@ -292,6 +348,8 @@ In-place reload replaces modules one at a time, so after changing many files at 
             buildCaptureGameWindowTool(),
             buildMcInputTool(),
             buildMcProfilerTool(),
+            buildMcCommandTool(),
+            buildMcWorldTool(),
         };
     }
 

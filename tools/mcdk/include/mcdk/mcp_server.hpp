@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <mcdevtool/window_input.h>
+#include <mcdk/mc_game_request.hpp>
 #include <mcdk/runtime/mcp_tool_registry.hpp>
 #include <mcdk/settings.hpp>
 
@@ -41,6 +42,7 @@ namespace mcdk {
         void setReloadUiHandler(SimpleHandler handler);
         void setReloadScriptsHandler(ToolResultHandler handler);
         void setTurnHandler(MCDevTool::Input::TurnHandler handler);
+        void setGameRequester(mc_game::Requester requester);
         void setMinecraftProcessId(int processId);
 
         [[nodiscard]] int getMinecraftProcessId() const;

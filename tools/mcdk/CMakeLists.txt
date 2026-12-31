@@ -78,8 +78,11 @@ add_library(mcdk_core STATIC
     src/session_file.cpp
     src/session_log.cpp
     src/mod_register.cpp
+    src/mc_command_mcp.cpp
+    src/mc_game_request.cpp
     src/mc_input_mcp.cpp
     src/mc_profiler_mcp.cpp
+    src/mc_world_mcp.cpp
     src/reload_code.cpp
     src/rpc_registry.cpp
     src/style_processor.cpp
