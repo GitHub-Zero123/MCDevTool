@@ -443,5 +443,5 @@ mcdk stop --session a
 | [Zlib](https://zlib.net) | NBT 数据压缩与解压缩 | NBT 内部依赖 |
 | [CLI11](https://github.com/CLIUtils/CLI11) | 命令行参数解析 | Header-only |
 | [cpp-mcp](https://github.com/hkr04/cpp-mcp) | 实现 MCP 协议的服务器功能 | 魔改扩展协议 |
-| [Tracy](https://github.com/wolfpld/tracy) | Native CPU 采集、时间线与 zone 调用树解析 | 可选 Windows x64 组件，固定使用 0.11.1 |
+| [Tracy](https://github.com/wolfpld/tracy) | Native CPU 采集、时间线与 zone 调用树解析 | 可选组件（Windows x64、macOS），0.11.1 和 0.15.1 各一份，与 3.10、3.11 引擎内嵌的一致 |
 | [Capstone](https://github.com/capstone-engine/capstone) | Tracy Native 采集所需的指令解析支持 | 仅随可选 Native 组件构建 |
