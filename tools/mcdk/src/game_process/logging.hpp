@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -8,6 +10,7 @@
 #include <thread>
 #include <unordered_map>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -15,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#endif
 
 #include <MCDevLink/Protocol/Safaia.hpp>
 #include <MCDevLink/Runtime.hpp>
@@ -38,13 +42,19 @@ namespace mcdk::detail {
         const std::shared_ptr<LogBuffer>& errorBuffer
     );
 
+#ifdef _WIN32
+    using PipeHandle = HANDLE;
+#else
+    using PipeHandle = int;
+#endif
+
     class PipeReaderThreads {
     public:
         ~PipeReaderThreads();
 
         void start(
-            HANDLE stdoutPipe,
-            HANDLE stderrPipe,
+            PipeHandle stdoutPipe,
+            PipeHandle stderrPipe,
             bool filterPython,
             const LineHandler& stdoutCallback,
             const LineHandler& stderrCallback
@@ -52,15 +62,16 @@ namespace mcdk::detail {
         void join();
 
     private:
-        static void cancelAndJoin(std::thread& thread) noexcept;
+        void cancelAndJoin(std::thread& thread) noexcept;
 
-        std::thread mStdout;
-        std::thread mStderr;
+        std::atomic<bool> mStop = false;
+        std::thread       mStdout;
+        std::thread       mStderr;
     };
 
     class SafaiaLogReceiver {
     public:
-        explicit SafaiaLogReceiver(DWORD processId);
+        explicit SafaiaLogReceiver(std::uint32_t processId);
 
         void setLineHandlers(LineHandler outputHandler, LineHandler tracebackHandler);
         [[nodiscard]] std::error_code start();
@@ -74,7 +85,7 @@ namespace mcdk::detail {
             bool tracebackActive = false;
         };
 
-        static MCDevLink::Protocol::SafaiaOptions createOptions(DWORD processId);
+        static MCDevLink::Protocol::SafaiaOptions createOptions(std::uint32_t processId);
         void drain();
         static bool startsTraceback(std::string_view line);
         static bool isTracebackChainSeparator(std::string_view line);

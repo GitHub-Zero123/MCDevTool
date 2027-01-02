@@ -41,6 +41,7 @@ struct CallNode {
     std::uint32_t id;
     std::int16_t sourceLocation;
     std::string name;
+    std::string label;
     std::string sourceFile;
     std::uint32_t sourceLine;
     std::uint64_t calls = 0;
@@ -92,10 +93,57 @@ bool isIgnoredSourceFile(std::string_view sourceFile) {
     return separator == '.' || separator == '/' || separator == '\\';
 }
 
+// Length of the valid UTF-8 sequence starting at index, or 0 when the bytes there are not UTF-8.
+std::size_t utf8SequenceLength(std::string_view value, std::size_t index) {
+    const auto byteAt = [&](std::size_t offset) {
+        return index + offset < value.size() ? static_cast<unsigned char>(value[index + offset]) : 0u;
+    };
+    const auto isContinuation = [&](std::size_t offset) { return (byteAt(offset) & 0xc0) == 0x80; };
+    const auto lead           = byteAt(0);
+    if (lead < 0x80) return 1;
+    if (lead >= 0xc2 && lead <= 0xdf) return isContinuation(1) ? 2 : 0;
+    if (lead >= 0xe0 && lead <= 0xef) {
+        const bool overlong  = lead == 0xe0 && byteAt(1) < 0xa0;
+        const bool surrogate = lead == 0xed && byteAt(1) > 0x9f;
+        return isContinuation(1) && isContinuation(2) && !overlong && !surrogate ? 3 : 0;
+    }
+    if (lead >= 0xf0 && lead <= 0xf4) {
+        const bool overlong = lead == 0xf0 && byteAt(1) < 0x90;
+        const bool tooLarge = lead == 0xf4 && byteAt(1) > 0x8f;
+        return isContinuation(1) && isContinuation(2) && isContinuation(3) && !overlong && !tooLarge ? 4 : 0;
+    }
+    return 0;
+}
+
+bool isReadable(std::string_view value) {
+    for (std::size_t index = 0; index < value.size();) {
+        const auto length = utf8SequenceLength(value, index);
+        if (length == 0 || static_cast<unsigned char>(value[index]) < 0x20) return false;
+        index += length;
+    }
+    return true;
+}
+
+// The engine passes garbage bytes as the name of some zones. The function name next to them is intact.
+std::string zoneLabel(tracy::Worker& worker, const tracy::SourceLocation& source, const char* name) {
+    if (name && isReadable(name)) return name;
+    const char* function = worker.GetString(source.function);
+    return function ? function : "";
+}
+
 void appendJsonString(std::ostringstream& output, std::string_view value) {
     static constexpr char hex[] = "0123456789abcdef";
     output << '"';
-    for (const unsigned char character : value) {
+    for (std::size_t index = 0; index < value.size();) {
+        const auto length = utf8SequenceLength(value, index);
+        if (length != 1) {
+            // One undecodable byte would make the consumer reject the whole capture.
+            if (length == 0) output << "\\ufffd";
+            else output << value.substr(index, length);
+            index += std::max<std::size_t>(1, length);
+            continue;
+        }
+        const auto character = static_cast<unsigned char>(value[index++]);
         switch (character) {
         case '"': output << "\\\""; break;
         case '\\': output << "\\\\"; break;
@@ -160,6 +208,7 @@ CallNode* findOrAddCallNode(
         state.nextId++,
         sourceLocation,
         std::string(name),
+        zoneLabel(worker, source, rawName),
         rawFile ? rawFile : "",
         source.line
     });
@@ -280,7 +329,7 @@ std::vector<ThreadResult> buildCallTree(
 
 void appendCallNode(std::ostringstream& output, const CallNode& node) {
     output << "{\"id\":" << node.id << ",\"name\":";
-    appendJsonString(output, node.name);
+    appendJsonString(output, node.label);
     output << ",\"sourceFile\":";
     appendJsonString(output, node.sourceFile);
     output << ",\"sourceLine\":" << node.sourceLine
@@ -303,7 +352,8 @@ std::string buildResultJson(
     tracy::Worker& worker,
     double capturedSeconds,
     std::uint32_t maximumZones,
-    bool captureTruncated
+    bool captureTruncated,
+    std::string_view stopReason
 ) {
     std::vector<ZoneResult> zones;
     const auto& sourceZones = worker.GetSourceLocationZones();
@@ -332,7 +382,7 @@ std::string buildResultJson(
         const auto& data = entry.second;
         if (data.total == 0 || data.zones.empty()) continue;
         const auto& source = worker.GetSourceLocation(entry.first);
-        const char* name = worker.GetString(source.name.active ? source.name : source.function);
+        const auto name = zoneLabel(worker, source, source.name.active ? worker.GetString(source.name) : nullptr);
         const char* file = worker.GetString(source.file);
         if (isIgnoredSourceFile(file ? file : "")) continue;
 
@@ -340,7 +390,7 @@ std::string buildResultJson(
             const auto threadId = worker.DecompressThread(compressedThread);
             const char* threadName = worker.GetThreadName(threadId);
             addZone(ZoneResult{
-                name ? name : "",
+                name,
                 file ? file : "",
                 source.line,
                 std::to_string(threadId),
@@ -399,10 +449,13 @@ std::string buildResultJson(
     std::ostringstream output;
     output << std::setprecision(15)
            << "{\"capturedSeconds\":" << capturedSeconds
+           << ",\"processId\":" << worker.GetPid()
            << ",\"totalZones\":" << totalZones
            << ",\"truncated\":" << (captureTruncated || totalZones > zones.size() ? "true" : "false")
            << ",\"callTreeTruncated\":" << (callTreeTruncated ? "true" : "false")
-           << ",\"zones\":[";
+           << ",\"stopReason\":";
+    appendJsonString(output, stopReason);
+    output << ",\"zones\":[";
     for (std::size_t index = 0; index < zones.size(); ++index) {
         if (index != 0) output << ',';
         const auto& zone = zones[index];

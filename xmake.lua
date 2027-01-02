@@ -213,6 +213,7 @@ if has_config("build_mcdk") then
         add_includedirs("tools/mcdk/include", {public = true})
         add_includedirs("libs/nlohmann")
         if is_plat("windows") then
+            add_files("tools/mcdk/src/performance/native_platform_windows.cpp")
             add_syslinks("bcrypt", "iphlpapi", "ws2_32", {public = true})
         end
     target_end()
@@ -262,8 +263,11 @@ if has_config("build_mcdk") then
             "tools/mcdk/src/log_query.cpp",
             "tools/mcdk/src/background_window.cpp",
             "tools/mcdk/src/log_classifier.cpp",
+            "tools/mcdk/src/mc_command_mcp.cpp",
+            "tools/mcdk/src/mc_game_request.cpp",
             "tools/mcdk/src/mc_input_mcp.cpp",
             "tools/mcdk/src/mc_profiler_mcp.cpp",
+            "tools/mcdk/src/mc_world_mcp.cpp",
             "tools/mcdk/src/mod_dir_config.cpp",
             "tools/mcdk/src/lane.cpp",
             "tools/mcdk/src/session_file.cpp",

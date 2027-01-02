@@ -22,6 +22,8 @@ mcdk lane remove --session a
 
 ## 机制
 
+以下是 Windows 上的做法。**macOS** 上游戏由 mcdk 的运行时启动，数据目录就是一个启动参数，直接指到 Lane，用不着注入，也没有路径段数的要求。级别也简单一些：设置只在创建 Lane 时复制一份，不会写回；日志总是独享；`addons` 只共享存档。只有一个例外：引擎读不了路径里有中文的脚本，所以 Lane 的路径含非 ASCII 字符时，游戏经由链接 `~/.mcdk-lanes/<槽位编号>` 访问它。槽位用文件锁占用，由 mcdk 和游戏一起持有，两者都退出后才会空出来。
+
 ### 数据根目录重定向
 
 `mcdev-lane-shim.dll` 在游戏入口点之前注入，拦截游戏取 Roaming AppData 的系统函数，返回 Lane 的入口目录：
@@ -94,6 +96,8 @@ tempPyFilePathList = filePathName.split('/')[10:]
 ## 放在哪里
 
 默认是 `<工程>/.mcdev/lanes/<会话名>`，mcdk 会生成 `.mcdev/lanes/.gitignore`，不会碰 `.mcdev/.gitignore`。
+
+工程目录本身就是包（里面有 `manifest.json`）时，默认是 `<上级目录>/.mcdev/lanes/<工程目录名>/<会话名>`。Lane 里有指向包的链接，放在包里面就成了环，PC 引擎扫描时会一直走下去直到崩溃。
 
 建议把 Lane 放在对应的工程或 worktree 目录下，让测试数据跟着代码走，切换 worktree 时互不混用。不要放进系统临时目录。用 `--lane-root` 指定别的位置时，mcdk 会在该目录里生成 `.gitignore`。
 

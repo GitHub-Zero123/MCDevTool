@@ -32,9 +32,14 @@ namespace mcdk::ipc_code_execution {
                       ? std::move(*result.responseValue)
                       : nlohmann::json::parse(result.responseJson, nullptr, false);
         if (response.is_discarded() || !response.is_object() || !response.value("ok", false)) {
+            // 代码在游戏里抛了异常时，把异常本身报出来。
+            std::string message = "invalid execute_code response";
+            if (response.is_object() && response.contains("error") && response["error"].is_object()) {
+                message = response["error"].value("message", message);
+            }
             return {
                 {"ok", false},
-                {"error", "invalid execute_code response"},
+                {"error", std::move(message)},
                 {"response", std::move(result.responseJson)},
             };
         }

@@ -270,6 +270,36 @@ namespace {
         return found == object.end() ? fallback : static_cast<T>(*indexOf(options, found->get<std::string>()));
     }
 
+    // --- 因平台而异的说明 ---
+
+#ifdef __APPLE__
+    // 启动器把事件直接送进游戏窗口，不经过系统，两种 delivery 因此没有区别。
+    constexpr std::string_view LookSummary = "用原始鼠标位移转动视角，后台也能用";
+    constexpr std::string_view DeliveryHint =
+        "在 macOS 上两种取值效果相同：事件由启动器直接送进游戏窗口，不抢前台、不动真实鼠标，后台和多开都能用；"
+        "focus、ime、restore_cursor 因此不起作用。后台模式（run --background）只允许 post";
+    constexpr std::string_view FocusHint         = "在 macOS 上不起作用：输入不需要窗口在前台";
+    constexpr std::string_view ImeHint           = "在 macOS 上不起作用：按键不经过系统的输入法";
+    constexpr std::string_view RestoreCursorHint = "在 macOS 上不起作用：真实的鼠标不会移动";
+    constexpr std::string_view PointerRecovery = "Read pointer_locked and switch to look, turn, or an in-place click.";
+    constexpr std::string_view BackgroundNote  = "窗口可以被挡住，最小化时会先还原；drag、look 同样可用";
+#else
+    constexpr std::string_view LookSummary = "用原始鼠标位移转动视角，只有 sendinput 能用";
+    constexpr std::string_view DeliveryHint =
+        "sendinput=系统输入，会抢前台并移动真实鼠标；post=投递到游戏窗口，不抢前台也不动鼠标，可多开并行，"
+        "此时 focus、ime、restore_cursor 不生效，look 不可用（改用 turn）。"
+        "隔离会话默认 post，其余默认 sendinput；后台模式（run --background）只允许 post";
+    constexpr std::string_view FocusHint = "auto=自动置顶，require=不在前台就报错，keep=完全不干预";
+    constexpr std::string_view ImeHint =
+        "suppress=批次期间关闭输入法并切到英数（默认，游戏里 WASD 是动作输入而非打字），keep=不干预；"
+        "结束后恢复原状。text 步骤走 Unicode 通道，不受此项影响";
+    constexpr std::string_view RestoreCursorHint = "结束后把鼠标放回原处，默认 false，保留操作结束时的位置";
+    constexpr std::string_view PointerRecovery =
+        "Read pointer_locked and switch to look (sendinput), turn, or an in-place click.";
+    constexpr std::string_view BackgroundNote =
+        "窗口不能最小化；失焦时投递鼠标事件，游戏可能切到触屏布局；drag 不可靠，物品搬运用两次 click";
+#endif
+
     // --- 步骤规格表 ---
 
     constexpr FieldSpec MoveFields[]{
@@ -404,7 +434,7 @@ namespace {
         {Engine::ClickStep::kName, ClickFields, &parseClick, "点击/长按/双击，支持修饰键"},
         {Engine::DragStep::kName, DragFields, &parseDrag, "按住并拖动，中途产生插值移动事件"},
         {Engine::ScrollStep::kName, ScrollFields, &parseScroll, "滚轮，用于切换热键栏或滚动列表"},
-        {Engine::LookStep::kName, LookFields, &parseLook, "用原始鼠标位移转动视角，只有 sendinput 能用"},
+        {Engine::LookStep::kName, LookFields, &parseLook, LookSummary},
         {Engine::TurnStep::kName,
          TurnFields,
          &parseTurn,
@@ -432,21 +462,18 @@ namespace {
          0,
          0,
          DeliveryNames,
-         "sendinput=系统输入，会抢前台并移动真实鼠标；post=投递到游戏窗口，不抢前台也不动鼠标，可多开并行，"
-         "此时 focus、ime、restore_cursor 不生效，look 不可用（改用 turn）。"
-         "隔离会话默认 post，其余默认 sendinput；后台模式（run --background）只允许 post"},
-        {"focus", FieldType::Enum, false, 0, 0, FocusNames, "auto=自动置顶，require=不在前台就报错，keep=完全不干预"},
+         DeliveryHint},
+        {"focus", FieldType::Enum, false, 0, 0, FocusNames, FocusHint},
         {"ime",
          FieldType::Enum,
          false,
          0,
          0,
          ImeNames,
-         "suppress=批次期间关闭输入法并切到英数（默认，游戏里 WASD 是动作输入而非打字），keep=不干预；"
-         "结束后恢复原状。text 步骤走 Unicode 通道，不受此项影响"},
+         ImeHint},
         {"step_delay_ms", FieldType::Int, false, 0, 2000, {}, "步骤之间的间隔，默认 60（约一个游戏刻）"},
         {"budget_ms", FieldType::Int, false, 100, MaxBudgetMs, {}, "整批时间上限，默认 30000"},
-        {"restore_cursor", FieldType::Bool, false, 0, 0, {}, "结束后把鼠标放回原处，默认 false，保留操作结束时的位置"},
+        {"restore_cursor", FieldType::Bool, false, 0, 0, {}, RestoreCursorHint},
         {"restore_if_minimized", FieldType::Bool, false, 0, 0, {}, "窗口最小化时先还原，默认 true"},
         {"leave_held",
          FieldType::Bool,
@@ -600,7 +627,7 @@ namespace {
         {"WINDOW_MINIMIZED", "/state", "Confirm the window was restored before sending input."},
         {"FOCUS_DENIED", "/state", "Check which window holds the foreground, or retry with delivery=post."},
         {"FOCUS_LOST", "/state", "Re-check the window state, then resume from the reported step."},
-        {"POINTER_MODE_MISMATCH", "/state", "Read pointer_locked and switch to look (sendinput), turn, or an in-place click."},
+        {"POINTER_MODE_MISMATCH", "/state", PointerRecovery},
         {"BUSY", "/state", "Another batch is running; check state and retry shortly."},
         {"PARTIAL_FAILURE", "/state", "Verify the window state before resuming from the reported step."},
         {"DEADLINE_EXCEEDED", "/help", "Split the work into smaller batches or raise budget_ms."},
@@ -842,7 +869,7 @@ namespace {
                      {"goal", "不抢前台地操作后台实例，适合多开"},
                      {"call",
                       Json{{"op", "/click"}, {"args", {{"at", Json::array({0.5, 0.5})}, {"delivery", "post"}}}}},
-                     {"note", "窗口不能最小化；失焦时投递鼠标事件，游戏可能切到触屏布局；drag 不可靠，物品搬运用两次 click"}
+                     {"note", BackgroundNote}
                  },
                  Json{
                      {"goal", "先校验坐标再真正执行"},

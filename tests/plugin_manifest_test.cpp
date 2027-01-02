@@ -48,6 +48,7 @@ namespace {
                  << R"(  "name": ")" << id << R"(",)" << '\n'
                  << R"(  "version": ")" << version << R"(",)" << '\n'
                  << R"(  "libraries": { "windows.x86_64": "bin/)" << libraryName << R"(",)"
+                 << R"( "macos.arm64": "bin/)" << libraryName << R"(",)"
                  << R"( "linux.x86_64": "bin/)" << libraryName << R"(" },)" << '\n'
                  << R"(  "dependencies": )" << dependenciesJson << '\n'
                  << "}\n";

@@ -1,3 +1,6 @@
+// Release builds define NDEBUG, which would turn every check below into nothing.
+#undef NDEBUG
+
 #include "mcdev_tracy_bridge.h"
 
 #include <cassert>
@@ -7,7 +10,30 @@
 #include <thread>
 #include <vector>
 
+#include <capstone.h>
+
+// The bridge links this same static Capstone. It must decode the code of the engine the platform runs.
+void testDecoder() {
+#ifdef __APPLE__
+    constexpr auto      architecture = CS_ARCH_ARM64;
+    constexpr auto      mode         = CS_MODE_ARM;
+    const unsigned char call[]       = {0x02, 0x00, 0x00, 0x94}; // bl #8
+#else
+    constexpr auto      architecture = CS_ARCH_X86;
+    constexpr auto      mode         = CS_MODE_64;
+    const unsigned char call[]       = {0xe8, 0x03, 0x00, 0x00, 0x00}; // call +3
+#endif
+    csh decoder;
+    assert(cs_open(architecture, mode, &decoder) == CS_ERR_OK);
+    cs_insn* instruction = nullptr;
+    assert(cs_disasm(decoder, call, sizeof(call), 0x1000, 0, &instruction) == 1);
+    assert(std::strstr(instruction->op_str, "0x1008") != nullptr);
+    cs_free(instruction, 1);
+    cs_close(&decoder);
+}
+
 int main() {
+    testDecoder();
     assert(mcdev_tracy_api_version() == 1);
     assert(std::strcmp(mcdev_tracy_protocol_version(), "0.11.1") == 0);
     assert(mcdev_tracy_get_status(nullptr) == -1);

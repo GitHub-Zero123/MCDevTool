@@ -1,4 +1,5 @@
 #include "mcdevtool/game_discovery.h"
+#include "mcdevtool/macos.h"
 #include "mcdevtool/utils.h"
 
 #include <algorithm>
@@ -62,6 +63,10 @@ namespace MCDevTool {
         if (cachedGameExePaths) {
             return *cachedGameExePaths;
         }
+#ifdef __APPLE__
+        cachedGameExePaths = MacOS::gameLibraries();
+        return *cachedGameExePaths;
+#endif
         const auto gamePath = autoSearchMCStudioDownloadGamePath();
         if (!gamePath) {
             cachedGameExePaths = std::vector<std::filesystem::path>{};
@@ -108,6 +113,14 @@ namespace MCDevTool {
         }
         cachedGameExePaths = std::move(paths);
         return *cachedGameExePaths;
+    }
+
+    std::string gameVersionName(const std::filesystem::path& executable) {
+#ifdef __APPLE__
+        return MacOS::gameDirectory(executable).filename().string();
+#else
+        return Utils::pathToUtf8(executable.parent_path().filename());
+#endif
     }
 
     std::optional<std::filesystem::path> autoMatchLatestGameExePath() {

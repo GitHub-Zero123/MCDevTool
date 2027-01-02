@@ -1405,7 +1405,7 @@ namespace MCDevTool::Input {
     }
 
     std::vector<std::string> heldKeys() { return namesOf(registry()); }
-#else
+#elif !defined(__APPLE__) // macOS 的实现在 src/macos/window_input.cpp
     Result<Report> run(int, std::span<const Step>, const Options&) {
         return std::unexpected(Error{ErrorCode::Unsupported, "Input injection requires Windows.", {}});
     }

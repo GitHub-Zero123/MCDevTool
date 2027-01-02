@@ -148,7 +148,7 @@ namespace mcdk::plugin_host::detail {
                 if (options != nullptr && options->struct_size < sizeof(mcdk_capture_options)) {
                     return MCDK_ERR_INVALID_ARGUMENT;
                 }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
                 (void)options;
                 return MCDK_ERR_NOT_SUPPORTED;
 #else

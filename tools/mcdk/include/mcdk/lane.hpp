@@ -21,7 +21,7 @@ namespace mcdk::lane {
     [[nodiscard]] std::optional<Level> parseLevel(std::string_view name) noexcept;
     [[nodiscard]] std::string_view     levelName(Level level) noexcept;
 
-    // 默认放在工程里，跟着工程或 worktree 走。
+    // 默认放在工程里，跟着工程或 worktree 走。工程目录本身就是包时放在它的上级目录里。
     [[nodiscard]] std::filesystem::path defaultRoot(const std::filesystem::path& project, std::string_view session);
 
     // 按级别建好目录布局，root 随后作为游戏的 Roaming AppData。
@@ -54,11 +54,19 @@ namespace mcdk::lane {
         ~EntrySlot();
         EntrySlot(const EntrySlot&)            = delete;
         EntrySlot& operator=(const EntrySlot&) = delete;
+#ifndef _WIN32
+        // 占着槽位的文件锁，没有用到槽位时是 -1。游戏也继承一份：mcdk 被强杀后，槽位要等游戏退出才空出来。
+        [[nodiscard]] int descriptor() const noexcept { return mLock; }
+#endif
 
         [[nodiscard]] const std::filesystem::path& path() const noexcept { return mPath; }
 
     private:
-        void*                 mMutex = nullptr;
+#ifdef _WIN32
+        void* mMutex = nullptr;
+#else
+        int mLock = -1;
+#endif
         std::filesystem::path mPath;
     };
 

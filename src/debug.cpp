@@ -8,11 +8,7 @@
 #include <algorithm>
 #include <nlohmann/json.hpp>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-#endif
+#include "mcdevtool/detail/socket_compat.h"
 
 namespace MCDevTool::Debug {
 
@@ -32,9 +28,17 @@ namespace MCDevTool::Debug {
             }
             return ntohs(address.sin6_port);
         }
+        // 断开别的线程正在读的连接。Windows 上直接关闭，对方的调用随即返回；POSIX 上关闭后同一个编号可能马上
+        // 分给新连接，所以只断开，由读线程自己关闭。
+        void disconnect(void* socketPtr) {
+#ifdef _WIN32
+            closesocket(reinterpret_cast<SOCKET>(socketPtr));
+#else
+            ::shutdown(static_cast<int>(reinterpret_cast<SOCKET>(socketPtr)), SHUT_RDWR);
+#endif
+        }
     } // namespace
 
-#ifdef _WIN32
     namespace {
         constexpr size_t IPC_HEADER_SIZE       = 6;
         constexpr size_t IPC_MAX_PACKET_LENGTH = 16 * 1024 * 1024;
@@ -135,6 +139,9 @@ namespace MCDevTool::Debug {
                     mClientThreads.emplace_back([this, clientPtr]() { clientReadLoop(clientPtr); });
                 }
             }
+#ifndef _WIN32
+            closesocket(listenSock);
+#endif
         }));
     }
 
@@ -146,13 +153,15 @@ namespace MCDevTool::Debug {
         if (mSocketPtr) {
             listenSock = reinterpret_cast<SOCKET>(mSocketPtr);
             mSocketPtr = nullptr;
+#ifdef _WIN32
             closesocket(listenSock);
+#endif
         }
 
         {
             std::lock_guard<std::mutex> lockGuard(mClientsMutex);
             for (void* c : mClients) {
-                closesocket(reinterpret_cast<SOCKET>(c));
+                disconnect(c);
             }
             mClients.clear();
         }
@@ -450,6 +459,12 @@ namespace MCDevTool::Debug {
     void DebugIPCServer::clientReadLoop(void* socketPtr) {
         if (!socketPtr) return;
         SOCKET clientSock = reinterpret_cast<SOCKET>(socketPtr);
+#ifndef _WIN32
+        const struct Closer {
+            SOCKET socket;
+            ~Closer() { closesocket(socket); }
+        } closer{clientSock};
+#endif
 
         std::vector<uint8_t> buffer;
         buffer.reserve(4096);
@@ -479,6 +494,12 @@ namespace MCDevTool::Debug {
                     const uint8_t* payload = frame + IPC_HEADER_SIZE;
                     if (typeID == IPC_JSON_RESPONSE_TYPE) {
                         handleJsonResponsePacket(payload, length);
+                    } else if (typeID == IPC_JSON_EVENT_TYPE && mEventCallback) {
+                        const auto* text  = reinterpret_cast<const char*>(payload);
+                        const auto  event = nlohmann::json::parse(text, text + length, nullptr, false);
+                        if (event.is_object()) {
+                            mEventCallback(event);
+                        }
                     }
                     consumed += frameSize;
                 }
@@ -559,11 +580,15 @@ namespace MCDevTool::Debug {
             clientCount = mClients.size();
         }
         if (existed && closeSocket) {
-            closesocket(reinterpret_cast<SOCKET>(socketPtr));
+            disconnect(socketPtr);
         }
         if (existed) {
             notifyClientCountChanged(clientCount, false, port);
         }
+    }
+
+    void DebugIPCServer::setEventCallback(std::function<void(const nlohmann::json&)> callback) {
+        mEventCallback = std::move(callback);
     }
 
     void DebugIPCServer::setClientCountChangedCallback(
@@ -624,7 +649,6 @@ namespace MCDevTool::Debug {
     }
 
     std::thread* DebugIPCServer::getThread() { return mThread.has_value() ? &mThread.value() : nullptr; }
-#endif
 
     std::shared_ptr<DebugIPCServer> createDebugServer() { return std::make_shared<DebugIPCServer>(); }
 
@@ -639,7 +663,7 @@ namespace MCDevTool::Debug {
     HotReloadWatcherTask::~HotReloadWatcherTask() { safeExit(); }
 
     void HotReloadWatcherTask::safeExit() {
-        mStopFlag = true;
+        stop();
         join();
         fileWatcherThread.reset();
         processWatcherThread.reset();
@@ -709,7 +733,7 @@ namespace MCDevTool::Debug {
             }
         } catch (...) {
             // A partially started watcher must stop and join its file thread before optional<thread> is destroyed.
-            mStopFlag = true;
+            stop();
             join();
             fileWatcherThread.reset();
             processWatcherThread.reset();
@@ -719,6 +743,7 @@ namespace MCDevTool::Debug {
 
     void HotReloadWatcherTask::stop() {
         mStopFlag = true;
+        mStopFlag.notify_all(); // macOS 上监视文件的线程在等它
     }
 
     void HotReloadWatcherTask::join() {

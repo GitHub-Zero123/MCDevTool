@@ -12,6 +12,12 @@
 #include <mcdk/log_classifier.hpp>
 #include <mcdk/plugin_host/events.hpp>
 
+#ifndef _WIN32
+#include <cerrno>
+#include <poll.h>
+#include <unistd.h>
+#endif
+
 namespace {
     // 发射 mcdk.log.line / mcdk.log.error。
     // 这是整套事件里频率最高的两个，直接串在日志读取线程上，所以
@@ -66,10 +72,12 @@ namespace {
         }
     }
 
+#ifdef _WIN32
     void readPipeThread(
         HANDLE pipe,
         bool filterPython,
-        const mcdk::detail::LineHandler& processLine
+        const mcdk::detail::LineHandler& processLine,
+        const std::atomic<bool>&
     ) {
         constexpr DWORD bufferSize = 4096;
         std::string lineBuffer;
@@ -113,6 +121,35 @@ namespace {
             processBufferAppend(lineBuffer, buffer.data(), bytesRead, filterPython, processLine);
         }
     }
+#else
+    void readPipeThread(
+        int                              pipe,
+        bool                             filterPython,
+        const mcdk::detail::LineHandler& processLine,
+        const std::atomic<bool>&         stop
+    ) {
+        std::string       lineBuffer;
+        std::vector<char> buffer(16 * 1024);
+        while (!stop.load()) {
+            pollfd    waiting{pipe, POLLIN, 0};
+            const int ready = ::poll(&waiting, 1, 1000); // 平时靠数据和关闭唤醒，超时只为出错时能停下
+            if (ready == 0 || (ready < 0 && errno == EINTR)) {
+                continue;
+            }
+            const auto count = ::read(pipe, buffer.data(), buffer.size());
+            if (count < 0 && errno == EINTR) {
+                continue;
+            }
+            if (count <= 0) {
+                break;
+            }
+            processBufferAppend(lineBuffer, buffer.data(), static_cast<std::size_t>(count), filterPython, processLine);
+        }
+        if (!lineBuffer.empty() && !(filterPython && lineBuffer.find("[Python] ") == std::string::npos)) {
+            processLine(std::move(lineBuffer));
+        }
+    }
+#endif
 }
 
 namespace mcdk::detail {
@@ -217,14 +254,14 @@ namespace mcdk::detail {
     }
 
     void PipeReaderThreads::start(
-        HANDLE stdoutPipe,
-        HANDLE stderrPipe,
+        PipeHandle stdoutPipe,
+        PipeHandle stderrPipe,
         bool filterPython,
         const LineHandler& stdoutCallback,
         const LineHandler& stderrCallback
     ) {
-        mStdout = std::thread(readPipeThread, stdoutPipe, filterPython, stdoutCallback);
-        mStderr = std::thread(readPipeThread, stderrPipe, filterPython, stderrCallback);
+        mStdout = std::thread(readPipeThread, stdoutPipe, filterPython, stdoutCallback, std::cref(mStop));
+        mStderr = std::thread(readPipeThread, stderrPipe, filterPython, stderrCallback, std::cref(mStop));
     }
 
     void PipeReaderThreads::join() {
@@ -240,7 +277,11 @@ namespace mcdk::detail {
         if (!thread.joinable()) {
             return;
         }
+#ifdef _WIN32
         CancelSynchronousIo(thread.native_handle());
+#else
+        mStop = true;
+#endif
         try {
             thread.join();
         } catch (...) {
@@ -248,7 +289,7 @@ namespace mcdk::detail {
         }
     }
 
-    SafaiaLogReceiver::SafaiaLogReceiver(DWORD processId)
+    SafaiaLogReceiver::SafaiaLogReceiver(std::uint32_t processId)
         : mService(mRuntime, createOptions(processId)) {
         mService.setLogHandler([this](const MCDevLink::LogEvent& event) {
             auto& stream = mStreams[event.sessionId];
@@ -301,7 +342,7 @@ namespace mcdk::detail {
         flushAll();
     }
 
-    MCDevLink::Protocol::SafaiaOptions SafaiaLogReceiver::createOptions(DWORD processId) {
+    MCDevLink::Protocol::SafaiaOptions SafaiaLogReceiver::createOptions(std::uint32_t processId) {
         MCDevLink::Protocol::SafaiaOptions options;
         options.targetProcessId = processId;
         return options;

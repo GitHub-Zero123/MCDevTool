@@ -1,4 +1,5 @@
 #include "mcdevtool/env.h"
+#include "mcdevtool/macos.h"
 #include "mcdevtool/utils.h"
 #include <algorithm>
 #include <cstdlib>
@@ -178,8 +179,12 @@ bool MCDevTool::createDirectoryJunction(const std::filesystem::path& target, con
 }
 
 #else
-bool MCDevTool::createDirectoryJunction(const std::filesystem::path&, const std::filesystem::path&) {
-    return false;
+bool MCDevTool::createDirectoryJunction(const std::filesystem::path& target, const std::filesystem::path& link) {
+    std::filesystem::create_directories(link.parent_path());
+    removeAllNoFollow(link);
+    std::error_code error;
+    std::filesystem::create_directory_symlink(std::filesystem::absolute(target), link, error);
+    return !error;
 }
 
 bool MCDevTool::isLink(const std::filesystem::path& path) {
@@ -211,10 +216,14 @@ namespace MCDevTool {
     // 获取应用数据目录路径
     std::filesystem::path getAppDataPath() {
         if (appDataCachePath.empty()) {
+#ifdef __APPLE__
+            appDataCachePath = MacOS::homeDirectory();
+#else
             const char* appData = std::getenv("APPDATA");
             if (appData) {
                 appDataCachePath = std::filesystem::path(appData);
             }
+#endif
         }
         return appDataCachePath;
     }

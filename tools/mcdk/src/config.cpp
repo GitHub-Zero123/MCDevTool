@@ -15,12 +15,33 @@
 #include <nlohmann/json.hpp>
 
 #include <mcdk/env.hpp>
-
+#include <mcdk/macos_paths.hpp>
 #include <mcdk/plugin_declarations.hpp>
 
 namespace mcdk {
     namespace {
         using Json = nlohmann::json;
+
+        // 配置里写的路径。macOS 上顺带把 Windows 路径换成本机的对应位置。
+        std::filesystem::path configuredPath(const std::string& text) {
+#ifdef __APPLE__
+            return localizePath(text);
+#else
+            return std::filesystem::u8path(text);
+#endif
+        }
+
+        // 换不到本机目录的 Windows 路径，提示一次后跳过。
+        bool isAvailable([[maybe_unused]] const std::string& text, [[maybe_unused]] const std::filesystem::path& path) {
+#ifdef __APPLE__
+            std::error_code error;
+            if (isWindowsPath(text) && !std::filesystem::exists(path, error)) {
+                std::cerr << "[WARN] 这台 Mac 上找不到 " << text << " 对应的目录，已跳过\n";
+                return false;
+            }
+#endif
+            return true;
+        }
 
         std::vector<UserModDirConfig> parseModDirectories(const Json& value) {
             if (!value.is_array()) {
@@ -31,18 +52,20 @@ namespace mcdk {
             directories.reserve(value.size());
             for (const auto& item : value) {
                 UserModDirConfig directory;
+                std::string      text = "./";
                 if (item.is_string()) {
-                    directory.path      = std::filesystem::u8path(item.get<std::string>());
+                    text                = item.get<std::string>();
                     directory.hotReload = true;
                 } else if (item.is_object()) {
-                    directory.path      = std::filesystem::u8path(item.value("path", "./"));
+                    text                = item.value("path", "./");
                     directory.hotReload = item.value("hot_reload", true);
                     directory.enabled   = item.value("enabled", true);
                 } else {
                     throw std::runtime_error("Invalid mod directory configuration format.");
                 }
 
-                if (directory.enabled) {
+                directory.path = configuredPath(text);
+                if (directory.enabled && isAvailable(text, directory.path)) {
                     directories.push_back(std::move(directory));
                 }
             }
@@ -62,7 +85,7 @@ namespace mcdk {
             }
             return {
                 .mode = WorldSourceConfig::Mode::Path,
-                .path = std::filesystem::u8path(setting->get<std::string>()),
+                .path = configuredPath(setting->get<std::string>()),
             };
         }
 
@@ -161,13 +184,32 @@ namespace mcdk {
             }
         }
 
+#ifdef __APPLE__
+        // 游戏来自导入过的测试版 APK，按版本选；没有指定时用最新的，没有这个版本时返回空。
+        std::filesystem::path importedGame(const std::string& version) {
+            const auto& games = MCDevTool::autoMatchGameExePaths();
+            const auto  found = std::ranges::find_if(games, [&version](const auto& game) {
+                return version.empty() || MCDevTool::gameVersionName(game) == version;
+            });
+            return found == games.end() ? std::filesystem::path{} : *found;
+        }
+#endif
+
         UserConfig parseUserConfigJson(const Json& root) {
             if (!root.is_object()) {
                 throw std::runtime_error("配置文件根节点必须是 JSON 对象。");
             }
 
             UserConfig config;
+#ifdef __APPLE__
+            config.gameExecutablePath = importedGame(root.value("macos_game_version", ""));
+            config.macosFrameRate     = root.value("macos_frame_rate", 0);
+            if (config.macosFrameRate < 0 || config.macosFrameRate > 1000) {
+                throw std::runtime_error("macos_frame_rate 应该是 0 到 1000 的整数，0 表示不指定。");
+            }
+#else
             config.gameExecutablePath = std::filesystem::u8path(root.value("game_executable_path", ""));
+#endif
             config.modDirectories     = parseModDirectories(root.value("included_mod_dirs", Json::array({"./"})));
 
             applyWorldConfig(root, config.world);
@@ -176,12 +218,19 @@ namespace mcdk {
             if (const auto skin = root.find("skin_info"); skin != root.end() && skin->is_object()) {
                 config.player.skin = SkinConfig{
                     .slim = skin->value("slim", false),
-                    .path = std::filesystem::u8path(skin->value("skin", "")),
+                    .path = configuredPath(skin->value("skin", "")),
                 };
+                if (!isAvailable(skin->value("skin", ""), config.player.skin->path)) {
+                    config.player.skin->path.clear();
+                }
             }
 
             config.includeDebugMod     = root.value("include_debug_mod", true);
             config.packLinkMode        = parsePackLinkMode(root);
+#ifdef __APPLE__
+            // 安卓引擎不看存档里的包清单，包只能放在数据目录里；每个会话的数据目录本来就是独立的。
+            config.packLinkMode = PackLinkMode::Global;
+#endif
             config.hotReload.mods      = root.value("auto_hot_reload_mods", true);
             config.hotReload.ui        = root.value("auto_hot_reload_ui", false);
             config.hotReload.shaders   = root.value("auto_hot_reload_shaders", false);
@@ -210,6 +259,13 @@ namespace mcdk {
                 config.mcpServer.serverIp   = mcp->value("server_ip", "localhost");
                 config.mcpServer.serverPort = mcp->value("server_port", 19133);
             }
+#ifdef __APPLE__
+            // localhost 有 IPv6、IPv4 两个地址，监听时只占其中一个。两个 mcdk 会各占一个而都以为成功，
+            // 客户端连到哪个游戏就全看它先试哪个地址。固定用一个，占用了才会如实报错。
+            if (config.mcpServer.serverIp == "localhost") {
+                config.mcpServer.serverIp = "127.0.0.1";
+            }
+#endif
             config.plugins = plugin_host::detail::parsePluginDeclarations(root);
             return config;
         }
@@ -234,7 +290,11 @@ namespace mcdk {
                 {"game_mode", config.world.level.gameMode},
                 {"enable_cheats", config.world.level.enableCheats},
                 {"keep_inventory", config.world.level.keepInventory},
+#ifdef __APPLE__
+                {"macos_game_version", ""}, // 用最新的，以后导入了新版本也一样
+#else
                 {"game_executable_path", MCDevTool::Utils::pathToGenericUtf8(config.gameExecutablePath)},
+#endif
             };
         }
 
@@ -247,13 +307,23 @@ namespace mcdk {
         }
     } // namespace
 
+    std::string noGameMessage() {
+#ifdef __APPLE__
+        return "还没有导入游戏。先到 https://mcdev.webapp.163.com 下载「手机版测试工具」，再执行 mcdk games install "
+               "<APK 文件>";
+#else
+        return "未能找到有效的游戏exe文件。";
+#endif
+    }
+
     std::vector<std::string> knownConfigKeys() {
         std::vector<std::string> keys(std::begin(kWorldKeys), std::end(kWorldKeys));
         for (const auto* key : {"game_executable_path", "included_mod_dirs", "user_name", "skin_info",
                                 "include_debug_mod", "pack_link_mode", "auto_hot_reload_mods", "auto_hot_reload_ui",
                                 "auto_hot_reload_shaders", "auto_hot_reload_materials", "auto_hot_reload_particles",
                                 "debug_options", "log_protocol", "modpc_debugger", "ptvsd_debugger", "window_style",
-                                "netease_config", "mcp_server_config", "plugins"}) {
+                                "netease_config", "mcp_server_config", "plugins", "macos_game_version",
+                                "macos_frame_rate"}) {
             keys.emplace_back(key);
         }
         return keys;
@@ -359,7 +429,7 @@ namespace mcdk {
             return paths.front();
         }
         if (paths.size() == 1) {
-            const auto version = MCDevTool::Utils::pathToUtf8(paths.front().parent_path().filename());
+            const auto version = MCDevTool::gameVersionName(paths.front());
             std::cout << "Discovered game version: " << version << "  "
                       << MCDevTool::Utils::pathToGenericUtf8(paths.front()) << '\n';
             return paths.front();
@@ -368,10 +438,10 @@ namespace mcdk {
         std::cout << "Discovered game versions (newest first):\n";
         std::size_t versionWidth = 0;
         for (const auto& path : paths) {
-            versionWidth = std::max(versionWidth, MCDevTool::Utils::pathToUtf8(path.parent_path().filename()).size());
+            versionWidth = std::max(versionWidth, MCDevTool::gameVersionName(path).size());
         }
         for (std::size_t index = 0; index < paths.size(); ++index) {
-            const auto version = MCDevTool::Utils::pathToUtf8(paths[index].parent_path().filename());
+            const auto version = MCDevTool::gameVersionName(paths[index]);
             std::cout << "  [" << index + 1 << "] " << version << std::string(versionWidth - version.size(), ' ')
                       << (index == 0 ? " [latest]" : "         ") << "  "
                       << MCDevTool::Utils::pathToGenericUtf8(paths[index]) << '\n';
@@ -386,7 +456,7 @@ namespace mcdk {
             }
             const auto first = input.find_first_not_of(" \t");
             if (first == std::string::npos) {
-                const auto version = MCDevTool::Utils::pathToUtf8(paths.front().parent_path().filename());
+                const auto version = MCDevTool::gameVersionName(paths.front());
                 std::cout << "Selected: " << version << " [latest]\n";
                 return paths.front();
             }
@@ -398,7 +468,7 @@ namespace mcdk {
             if (error == std::errc{} && end == input.data() + input.size() && selected >= 1
                 && selected <= paths.size()) {
                 const auto& selectedPath = paths[selected - 1];
-                const auto  version      = MCDevTool::Utils::pathToUtf8(selectedPath.parent_path().filename());
+                const auto  version      = MCDevTool::gameVersionName(selectedPath);
                 std::cout << "Selected: " << version << (selected == 1 ? " [latest]" : "") << '\n';
                 return selectedPath;
             }
@@ -408,6 +478,9 @@ namespace mcdk {
 
     UserConfig createDefaultConfig() {
         std::filesystem::path gameExecutablePath;
+#ifdef __APPLE__
+        gameExecutablePath = importedGame(""); // 一个都没有时留空，启动时再请用户导入
+#else
         if (auto discovered = selectGameExePath(MCDevTool::autoMatchGameExePaths())) {
             gameExecutablePath = std::move(*discovered);
         } else {
@@ -423,6 +496,7 @@ namespace mcdk {
             std::cerr << "路径无效，文件不存在。\n";
             std::exit(1);
         }
+#endif
 
         UserConfig config;
         config.gameExecutablePath = std::move(gameExecutablePath);
@@ -505,7 +579,11 @@ namespace mcdk {
     void tryUpdateUserGamePath(const std::filesystem::path& newPath) {
         const auto configPath          = std::filesystem::current_path() / ".mcdev.json";
         auto       config              = readConfigJson(configPath);
+#ifdef __APPLE__
+        config["macos_game_version"] = MCDevTool::gameVersionName(newPath);
+#else
         config["game_executable_path"] = MCDevTool::Utils::pathToGenericUtf8(newPath);
+#endif
 
         std::ofstream output(configPath, std::ios::binary | std::ios::trunc);
         output << config.dump(4);

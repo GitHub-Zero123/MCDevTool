@@ -36,6 +36,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          submodules: recursive
 
       - name: Generate embedded resources
         shell: bash
@@ -76,11 +77,11 @@ jobs:
           test -n "$MCDK"
           test -n "$BRIDGE"
 
-          cp "$MCDK" package/mcdk
+          # 性能分析组件、调试器和运行时都生成在 mcdk 旁边，和 Windows 一样整个目录解压即用。
+          cp -R "$(dirname "$MCDK")"/{mcdk,libmcdev-tracy-bridge.dylib,licenses,ptvsd,McdkRuntime.app} package/
           cp "$BRIDGE" package/mcdk_stdio_bridge
-          chmod +x package/mcdk package/mcdk_stdio_bridge
 
-          tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C package mcdk mcdk_stdio_bridge
+          tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C package .
 
       - name: Package Windows
         if: runner.os == 'Windows'

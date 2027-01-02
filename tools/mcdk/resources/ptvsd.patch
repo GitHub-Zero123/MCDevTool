@@ -1,0 +1,507 @@
+diff --git a/ptvsd/_vendored/pydevd/_pydev_bundle/pydev_console_utils.py b/ptvsd/_vendored/pydevd/_pydev_bundle/pydev_console_utils.py
+index 3a4aeb9..8eb040a 100644
+--- a/ptvsd/_vendored/pydevd/_pydev_bundle/pydev_console_utils.py
++++ b/ptvsd/_vendored/pydevd/_pydev_bundle/pydev_console_utils.py
+@@ -7,7 +7,6 @@ from _pydev_imps._pydev_saved_modules import thread
+ from _pydevd_bundle import pydevd_vars
+ from _pydevd_bundle import pydevd_xml
+ from _pydevd_bundle.pydevd_constants import IS_JYTHON, dict_iter_items, NEXT_VALUE_SEPARATOR, Null
+-import signal
+ 
+ try:
+     import cStringIO as StringIO  # may not always be available @UnusedImport
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_api.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_api.py
+index 9e3c713..fa104ec 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_api.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_api.py
+@@ -173,11 +173,12 @@ class PyDevdAPI(object):
+         else:
+             threads = [pydevd_find_thread_by_id(thread_id)]
+ 
+-        for t in threads:
+-            if t is None:
+-                continue
++        with pydevd_utils.suspend_lock:  # mcdk
++            for t in threads:
++                if t is None:
++                    continue
+ 
+-            internal_run_thread(t, set_additional_thread_info=set_additional_thread_info)
++                internal_run_thread(t, set_additional_thread_info=set_additional_thread_info)
+ 
+     def request_completions(self, py_db, seq, thread_id, frame_id, act_tok, line=-1, column=-1):
+         py_db.post_method_as_internal_command(
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_comm.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_comm.py
+index bb6e65d..634921f 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_comm.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_comm.py
+@@ -625,9 +625,10 @@ def internal_step_in_thread(py_db, thread_id, cmd_id, set_additional_thread_info
+ 
+     if py_db.stepping_resumes_all_threads:
+         threads = pydevd_utils.get_non_pydevd_threads()
+-        for t in threads:
+-            if t is not thread_to_step:
+-                internal_run_thread(t, set_additional_thread_info)
++        with pydevd_utils.suspend_lock:  # mcdk
++            for t in threads:
++                if t is not thread_to_step:
++                    internal_run_thread(t, set_additional_thread_info)
+ 
+ 
+ class InternalSetNextStatementThread(InternalThreadCommand):
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_filtering.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_filtering.py
+index 9505971..87a8929 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_filtering.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_filtering.py
+@@ -21,7 +21,7 @@ def _convert_to_str_and_clear_empty(roots):
+     if sys.version_info[0] <= 2:
+         # In py2 we need bytes for the files.
+         roots = [
+-            root if not isinstance(root, unicode) else root.encode(sys.getfilesystemencoding())
++            root if not isinstance(root, unicode) else root.encode(sys.getfilesystemencoding() or 'utf-8')
+             for root in roots
+         ]
+ 
+@@ -122,7 +122,7 @@ class FilesFiltering(object):
+         if library_roots is not None:
+             library_roots = library_roots.split(os.pathsep)
+         else:
+-            library_roots = self._get_default_library_roots()
++            library_roots = []  # mcdk: no site-packages here, and importing the engine's site module breaks its imports
+         self.set_library_roots(library_roots)
+ 
+         # Stepping filters.
+@@ -267,8 +267,8 @@ class FilesFiltering(object):
+         self._use_libraries_filter = use
+ 
+     def use_exclude_filters(self):
+-        # Enabled if we have any filters registered.
+-        return len(self._exclude_filters) > 0
++        # mcdk: always enabled, because exclude_by_filter() also leaves out the game's own scripts.
++        return True
+ 
+     def exclude_by_filter(self, filename, module_name):
+         '''
+@@ -283,6 +283,9 @@ class FilesFiltering(object):
+                 # Module filter.
+                 if exclude_filter.name == module_name or module_name.startswith(exclude_filter.name + '.'):
+                     return exclude_filter.exclude
++        # mcdk: the game's own scripts have no source file here, so there is nothing to show or to step through.
++        if not filename.startswith('<') and not os.path.exists(filename):
++            return True
+         return None
+ 
+     def set_exclude_filters(self, exclude_filters):
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_frame.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_frame.py
+index 6a928bf..1eb2109 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_frame.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_frame.py
+@@ -709,6 +709,8 @@ class PyDBFrame:
+                         self.do_wait_suspend(thread, frame, event, arg)
+                     else:  # return event
+                         back = frame.f_back
++                        while back is not None and main_debugger.get_file_type(back) == main_debugger.PYDEV_FILE:
++                            back = back.f_back  # mcdk: the mod loader stands between an import and the imported module
+                         if back is not None:
+                             # When we get to the pydevd run function, the debugging has actually finished for the main thread
+                             # (note that it can still go on for other threads, but for this one, we just make it finish)
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_net_command_factory_json.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_net_command_factory_json.py
+index ff13819..3857c85 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_net_command_factory_json.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_net_command_factory_json.py
+@@ -12,7 +12,7 @@ from _pydevd_bundle._debug_adapter.pydevd_schema import ModuleEvent, ModuleEvent
+     OutputEventBody, OutputEvent, ContinuedEventBody
+ from _pydevd_bundle.pydevd_comm_constants import CMD_THREAD_CREATE, CMD_RETURN, CMD_MODULE_EVENT, \
+     CMD_WRITE_TO_CONSOLE, CMD_STEP_INTO, CMD_STEP_INTO_MY_CODE, CMD_STEP_OVER, CMD_STEP_OVER_MY_CODE, \
+-    CMD_STEP_RETURN, CMD_STEP_CAUGHT_EXCEPTION, CMD_ADD_EXCEPTION_BREAK, CMD_SET_BREAK, \
++    CMD_STEP_RETURN, CMD_STEP_RETURN_MY_CODE, CMD_STEP_CAUGHT_EXCEPTION, CMD_ADD_EXCEPTION_BREAK, CMD_SET_BREAK, \
+     CMD_SET_NEXT_STATEMENT, CMD_THREAD_SUSPEND_SINGLE_NOTIFICATION, \
+     CMD_THREAD_RESUME_SINGLE_NOTIFICATION, CMD_THREAD_KILL, CMD_STOP_ON_START
+ from _pydevd_bundle.pydevd_constants import get_thread_id, dict_values
+@@ -258,7 +258,7 @@ class NetCommandFactoryJson(NetCommandFactory):
+         CMD_STEP_OVER,
+         CMD_STEP_OVER_MY_CODE,
+         CMD_STEP_RETURN,
+-        CMD_STEP_INTO_MY_CODE,
++        CMD_STEP_RETURN_MY_CODE,  # mcdk: was missing, so the editor did not follow a step out
+     ])
+     _EXCEPTION_REASONS = set([
+         CMD_STEP_CAUGHT_EXCEPTION,
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_suspended_frames.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_suspended_frames.py
+index 74e94ae..50c4722 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_suspended_frames.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_suspended_frames.py
+@@ -9,7 +9,7 @@ from _pydev_bundle.pydev_override import overrides
+ from _pydevd_bundle.pydevd_resolver import sorted_attributes_key, TOO_LARGE_ATTR
+ from _pydevd_bundle.pydevd_safe_repr import SafeRepr
+ from _pydev_bundle import pydev_log
+-from _pydevd_bundle import pydevd_vars
++from _pydevd_bundle import pydevd_save_locals, pydevd_vars
+ from _pydev_bundle.pydev_imports import Exec
+ 
+ 
+@@ -197,6 +197,9 @@ class _FrameVariable(_AbstractVariable):
+     def change_variable(self, name, value, py_db, fmt=None):
+         frame = self.frame
+ 
++        if not pydevd_save_locals.is_save_locals_available():
++            return None  # mcdk: only attributes and items can be changed
++
+         pydevd_vars.change_attr_expression(frame, name, value, py_db)
+ 
+         return self.get_child_variable_named(name, fmt=fmt)
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_utils.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_utils.py
+index 5f2152e..9fcb69f 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_utils.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_utils.py
+@@ -147,6 +147,11 @@ def get_clsname_for_code(code, frame):
+     return clsname
+ 
+ 
++# mcdk: held while threads are marked for suspension and while they are resumed. Otherwise a thread
++# can be marked just after everything was resumed, and then stops without the client being told.
++suspend_lock = threading.Lock()
++
++
+ def get_non_pydevd_threads():
+     threads = threading.enumerate()
+     return [t for t in threads if t and not getattr(t, 'is_pydev_daemon_thread', False)]
+diff --git a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_xml.py b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_xml.py
+index 1e3e65b..ef78f41 100644
+--- a/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_xml.py
++++ b/ptvsd/_vendored/pydevd/_pydevd_bundle/pydevd_xml.py
+@@ -38,12 +38,16 @@ def _create_default_type_map():
+         (type(None), None,),
+         (int, None),
+         (float, None),
+-        (complex, None),
+         (str, None),
+         (tuple, pydevd_resolver.tupleResolver),
+         (list, pydevd_resolver.tupleResolver),
+         (dict, pydevd_resolver.dictResolver),
+     ]
++    try:
++        default_type_map.append((complex, None))
++    except:
++        pass  # mcdk: the engine has no complex numbers
++
+     try:
+         default_type_map.append((long, None))  # @UndefinedVariable
+     except:
+diff --git a/ptvsd/_vendored/pydevd/pydevd.py b/ptvsd/_vendored/pydevd/pydevd.py
+index ac252e8..7e6beaf 100644
+--- a/ptvsd/_vendored/pydevd/pydevd.py
++++ b/ptvsd/_vendored/pydevd/pydevd.py
+@@ -11,6 +11,7 @@ import atexit
+ from collections import defaultdict
+ from contextlib import contextmanager
+ from functools import partial
++import imp
+ import itertools
+ import os
+ import traceback
+@@ -142,6 +143,23 @@ file_system_encoding = getfilesystemencoding()
+ _CACHE_FILE_TYPE = {}
+ 
+ 
++def _release_import_lock():
++    '''
++    mcdk: a thread which stops in module level code holds the one import lock of Python 2. Any import in
++    another thread, also in the debugger, would then wait for it, and "continue" could not be handled.
++
++    :return int: how often it must be acquired again.
++    '''
++    level = 0
++    try:
++        while imp.lock_held():
++            imp.release_lock()  # RuntimeError if another thread holds it.
++            level += 1
++    except RuntimeError:
++        pass
++    return level
++
++
+ #=======================================================================================================================
+ # PyDBCommandThread
+ #=======================================================================================================================
+@@ -1442,6 +1460,10 @@ class PyDB(object):
+             If this is a pause to suspend all threads, any thread can be considered as the 'main'
+             thread paused.
+         '''
++        with pydevd_utils.suspend_lock:  # mcdk
++            self._set_suspend(thread, stop_reason, suspend_other_threads, is_pause)
++
++    def _set_suspend(self, thread, stop_reason, suspend_other_threads, is_pause):
+         self._threads_suspended_single_notification.increment_suspend_time()
+         if is_pause:
+             self._threads_suspended_single_notification.on_pause()
+@@ -1632,8 +1654,16 @@ class PyDB(object):
+             # before every stop check if matplotlib modules were imported inside script code
+             self._activate_mpl_if_needed()
+ 
++        import_lock_level = _release_import_lock()  # mcdk
++
+         while True:
+             with self._main_lock:  # Use lock to check if suspended state changed
++                if not self._enable_thread_notifications:
++                    # mcdk: no client is attached (it left while this thread was being stopped), so nobody would wake us.
++                    info.pydev_original_step_cmd = -1
++                    info.pydev_step_cmd = -1
++                    info.pydev_step_stop = None
++                    info.pydev_state = STATE_RUN
+                 if info.pydev_state != STATE_SUSPEND or self._finish_debugging_session:
+                     break
+ 
+@@ -1644,6 +1674,9 @@ class PyDB(object):
+             self.process_internal_commands()
+             time.sleep(0.01)
+ 
++        for _ in range(import_lock_level):
++            imp.acquire_lock()
++
+         self.cancel_async_evaluation(get_current_thread_id(thread), str(id(frame)))
+ 
+         # process any stepping instructions
+@@ -1702,7 +1735,8 @@ class PyDB(object):
+             if force_check_project_scope or self.is_files_filter_enabled:
+                 while back_frame is not None:
+                     if self.apply_files_filter(back_frame, back_frame.f_code.co_filename, force_check_project_scope):
+-                        frame = back_frame
++                        if self.get_file_type(back_frame) != self.PYDEV_FILE:  # mcdk: those are never traced, so the step would never end
++                            frame = back_frame
+                         back_frame = back_frame.f_back
+                     else:
+                         break
+@@ -2066,7 +2100,8 @@ class _CustomWriter(object):
+ 
+ 
+ def init_stdout_redirect(on_write=None):
+-    if not hasattr(sys, '_pydevd_out_buffer_'):
++    # mcdk: this is called again and again; mcdk's debug mod puts its own stream in place when a world opens.
++    if not isinstance(sys.stdout, pydevd_io.IORedirector):
+         wrap_buffer = True if not IS_PY2 else False
+         original = sys.stdout
+         sys._pydevd_out_buffer_ = _CustomWriter(1, original, wrap_buffer, on_write)
+@@ -2075,7 +2110,7 @@ def init_stdout_redirect(on_write=None):
+ 
+ 
+ def init_stderr_redirect(on_write=None):
+-    if not hasattr(sys, '_pydevd_err_buffer_'):
++    if not isinstance(sys.stderr, pydevd_io.IORedirector):  # mcdk
+         wrap_buffer = True if not IS_PY2 else False
+         original = sys.stderr
+         sys._pydevd_err_buffer_ = _CustomWriter(2, original, wrap_buffer, on_write)
+diff --git a/ptvsd/_vendored/pydevd/pydevd_file_utils.py b/ptvsd/_vendored/pydevd/pydevd_file_utils.py
+index d8d0f1e..92fe609 100644
+--- a/ptvsd/_vendored/pydevd/pydevd_file_utils.py
++++ b/ptvsd/_vendored/pydevd/pydevd_file_utils.py
+@@ -64,12 +64,24 @@ try:
+ except NameError:
+     FileNotFoundError = IOError  # noqa
+ 
+-try:
+-    rPath = os.path.realpath  # @UndefinedVariable
+-except:
+-    # jython does not support os.path.realpath
+-    # realpath is a no-op on systems without islink support
+-    rPath = os.path.abspath
++def rPath(filename):
++    # mcdk: os.path.realpath() does not work in the engine, whose os.lstat() follows links. os.readlink() works.
++    path = os.path.abspath(filename)
++    done, todo, links = '', path.split('/')[1:], 0
++    while todo:
++        step = done + '/' + todo.pop(0)
++        try:
++            target = os.readlink(step)
++        except (OSError, AttributeError):
++            done = step
++            continue
++        links += 1
++        if links > 40:
++            return path
++        todo = os.path.normpath(os.path.join(done or '/', target)).split('/')[1:] + todo
++        done = ''
++    return done or '/'
++
+ 
+ # defined as a list of tuples where the 1st element of the tuple is the path in the client machine
+ # and the 2nd element is the path in the server machine.
+@@ -549,12 +561,12 @@ def setup_client_server_paths(paths):
+     for i, (path0, path1) in enumerate(paths_from_eclipse_to_python[:]):
+         if IS_PY2:
+             if isinstance(path0, unicode):  # noqa
+-                path0 = path0.encode(sys.getfilesystemencoding())
++                path0 = path0.encode(getfilesystemencoding())
+             if isinstance(path1, unicode):  # noqa
+-                path1 = path1.encode(sys.getfilesystemencoding())
++                path1 = path1.encode(getfilesystemencoding())
+ 
+         path0 = _fix_path(path0, eclipse_sep)
+-        path1 = _fix_path(path1, python_sep)
++        path1 = _fix_path(rPath(path1), python_sep)  # mcdk: file names from the server have their links resolved
+         initial_paths[i] = (path0, path1)
+ 
+         paths_from_eclipse_to_python[i] = (_normcase_from_client(path0), normcase(path1))
+diff --git a/ptvsd/exit_handlers.py b/ptvsd/exit_handlers.py
+index 029fa39..88513ea 100644
+--- a/ptvsd/exit_handlers.py
++++ b/ptvsd/exit_handlers.py
+@@ -5,7 +5,6 @@
+ import atexit
+ import os
+ import platform
+-import signal
+ 
+ 
+ class AlreadyInstalledError(RuntimeError):
+@@ -16,7 +15,7 @@ class UnsupportedSignalError(RuntimeError):
+     """A signal is not supported."""
+ 
+ 
+-def kill_current_proc(signum=signal.SIGTERM):
++def kill_current_proc(signum=15):  # SIGTERM
+     """Kill the current process.
+ 
+     Note that this directly kills the process (with SIGTERM, by default)
+@@ -28,14 +27,8 @@ def kill_current_proc(signum=signal.SIGTERM):
+ class ExitHandlers(object):
+     """Manages signal and atexit handlers."""
+ 
+-    if platform.system() == 'Windows' or not hasattr(signal, 'SIGHUP'):
+-        # TODO: Windows *does* support these signals:
+-        #  SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV, SIGTERM, SIGBREAK
+-        SIGNALS = []
+-    else:
+-        SIGNALS = [
+-            signal.SIGHUP,
+-        ]
++    # mcdk: the game must keep its own signal handling, and "import signal" crashes it.
++    SIGNALS = []
+ 
+     def __init__(self):
+         self._signal_handlers = {sig: []
+@@ -100,7 +93,7 @@ class ExitHandlers(object):
+         try:
+             for sig in self._signal_handlers:
+                 # TODO: Skip or fail if signal.getsignal() returns None?
+-                orig[sig] = signal.signal(sig, self._signal_handler)
++                pass  # mcdk: SIGNALS is empty
+         except ValueError:
+             # Wasn't called in main thread!
+             raise
+diff --git a/ptvsd/ipcjson.py b/ptvsd/ipcjson.py
+index bbe5631..9ef0704 100644
+--- a/ptvsd/ipcjson.py
++++ b/ptvsd/ipcjson.py
+@@ -9,7 +9,7 @@ import itertools
+ import json
+ import os
+ import os.path
+-from socket import create_connection
++from socket import create_connection, error as SocketError
+ import sys
+ import time
+ import threading
+@@ -95,8 +95,8 @@ class SocketIO(object):
+             self.__socket.send(content)
+         except BrokenPipeError:
+             pass
+-        except OSError as exc:
+-            if exc.errno in (errno.EPIPE, errno.ESHUTDOWN):  # BrokenPipeError
++        except (OSError, SocketError) as exc:  # mcdk: socket.error is not an OSError in Python 2
++            if exc.errno in (errno.EPIPE, errno.ESHUTDOWN, errno.ECONNRESET):  # BrokenPipeError
+                 pass
+             elif exc.errno not in (errno.ENOTCONN, errno.EBADF):
+                 raise
+diff --git a/ptvsd/log.py b/ptvsd/log.py
+index 9ec4329..d39d215 100644
+--- a/ptvsd/log.py
++++ b/ptvsd/log.py
+@@ -36,7 +36,7 @@ tls = threading.local()
+ if sys.version_info >= (3, 5):
+     clock = time.monotonic
+ else:
+-    clock = time.clock
++    clock = getattr(time, 'clock', time.time)  # mcdk: the engine has no time.clock
+ 
+ 
+ timestamp_zero = clock()
+diff --git a/ptvsd/multiproc.py b/ptvsd/multiproc.py
+index c99dd80..5b3ba78 100644
+--- a/ptvsd/multiproc.py
++++ b/ptvsd/multiproc.py
+@@ -8,7 +8,6 @@ import atexit
+ import itertools
+ import os
+ import re
+-import signal
+ import socket
+ import sys
+ import threading
+@@ -106,7 +105,7 @@ def kill_subprocesses():
+         with subprocess_lock:
+             subprocesses.pop(pid, None)
+         try:
+-            os.kill(pid, signal.SIGTERM)
++            os.kill(pid, 15)  # SIGTERM
+         except Exception:
+             ptvsd.log.exception('Failed to kill process with PID={0}.', pid, category='D')
+ 
+diff --git a/ptvsd/socket.py b/ptvsd/socket.py
+index 1746bbe..dfa452f 100644
+--- a/ptvsd/socket.py
++++ b/ptvsd/socket.py
+@@ -175,8 +175,9 @@ class KeepAlive(namedtuple('KeepAlive', 'interval idle maxfails')):
+                 sock.setsockopt(socket.IPPROTO_TCP,
+                                 socket.TCP_KEEPCNT,
+                                 maxfails)
+-        except AttributeError:
++        except (AttributeError, socket.error):
+             # mostly linux-only
++            # mcdk: and refused by the macOS launcher of the Android engine
+             pass
+ 
+ 
+diff --git a/ptvsd/wrapper.py b/ptvsd/wrapper.py
+index 630b623..e5c55a7 100644
+--- a/ptvsd/wrapper.py
++++ b/ptvsd/wrapper.py
+@@ -521,6 +521,7 @@ class VSCodeMessageProcessorBase(ipcjson.SocketIO, ipcjson.IpcChannel):
+                 self.process_messages()
+             except (EOFError, TimeoutError):
+                 ptvsd.log.exception('Client socket closed', category='I')
++                self._handle_lost_client()
+                 with self._connlock:
+                     _util.lock_release(self._listening)
+                     _util.lock_release(self._connected)
+@@ -528,6 +529,7 @@ class VSCodeMessageProcessorBase(ipcjson.SocketIO, ipcjson.IpcChannel):
+             except socket.error as exc:
+                 if exc.errno == errno.ECONNRESET:
+                     ptvsd.log.exception('Client socket forcibly closed', category='I')
++                    self._handle_lost_client()
+                     with self._connlock:
+                         _util.lock_release(self._listening)
+                         _util.lock_release(self._connected)
+@@ -602,6 +604,9 @@ class VSCodeMessageProcessorBase(ipcjson.SocketIO, ipcjson.IpcChannel):
+ 
+     # methods for subclasses to override
+ 
++    def _handle_lost_client(self):
++        pass
++
+     def _start_event_loop(self):
+         pass
+ 
+@@ -1051,6 +1056,12 @@ class VSCodeMessageProcessor(VSCLifecycleMsgProcessor):
+ 
+         self._path_mappings_applied = True
+ 
++    def _handle_lost_client(self):
++        # mcdk: without this the game stays paused when the client dies without a "disconnect" request.
++        if not self._detached:
++            debugger_attached.clear()
++            self._handle_detach()
++
+     def _handle_detach(self):
+         ptvsd.log.info('Detaching ...')
+         # TODO: Skip if already detached?

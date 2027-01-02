@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import sys
 
 try:
     _TEXT_TYPE = unicode
@@ -32,6 +33,9 @@ def _GET_JSON_ENV(name, expected_type, default):
 
 DEBUG_CONFIG = _GET_JSON_ENV("MCDEV_DEBUG_OPTIONS", dict, {})
 TARGET_MOD_DIRS = _GET_JSON_ENV("MCDEV_TARGET_MOD_DIRS", list, [])
+if sys.platform == "android":
+    # 安卓引擎没有设置文件系统编码，带中文的 unicode 路径会按 ASCII 转换而失败，一律用 UTF-8 字节串。
+    TARGET_MOD_DIRS = [path.encode("utf-8") if isinstance(path, _TEXT_TYPE) else path for path in TARGET_MOD_DIRS]
 
 
 def _GET_LOG_PROTOCOL():

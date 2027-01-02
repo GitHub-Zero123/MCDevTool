@@ -3,24 +3,24 @@ from common.utils import xupdate
 import mod.client.extraClientApi as clientApi
 from .Config import TARGET_MOD_DIRS
 
-def _RELOAD_MOD():
-    state = False
-    for rootModDir in TARGET_MOD_DIRS:
-        try:
-            if xupdate.updata_all(rootModDir):
-                state = True
-        except Exception:
-            import traceback
-            traceback.print_exc()
-    return state
+def _PACK_DIRS():
+    # 配置的目录本身就是包，或者包在它的下一层；地图工程的包在 behavior_packs 里。
+    import os
+    for root in TARGET_MOD_DIRS:
+        if os.path.isfile(os.path.join(root, "manifest.json")):
+            yield root
+        for folder in (root, os.path.join(root, "behavior_packs")):
+            if os.path.isdir(folder):
+                for name in os.listdir(folder):
+                    yield os.path.join(folder, name)
 
-def _MODULE_FILE(module, subDirs):
+def _MODULE_FILE(module, packDirs):
     import os
     name = getattr(module, "__file__", None)
     if not name:
         return None
-    for subDir in subDirs:
-        path = os.path.join(subDir, name.replace(".", "/") + ".py")
+    for packDir in packDirs:
+        path = os.path.join(packDir, name.replace(".", "/") + ".py")
         if os.path.exists(path):
             return path
     return None
@@ -31,13 +31,10 @@ def RELOAD_CHANGED_SCRIPTS():
     xupdate.set_load_time()
     since = xupdate.LAST_UP_ALL_TIMESTAMP
     latest = since
-    subDirs = []
-    for root in TARGET_MOD_DIRS:
-        if os.path.isdir(root):
-            subDirs.extend(os.path.join(root, sub) for sub in os.listdir(root) if os.path.isdir(os.path.join(root, sub)))
+    packDirs = list(_PACK_DIRS())
     changed = []
     for name, module in list(sys.modules.items()):
-        path = _MODULE_FILE(module, subDirs) if module else None
+        path = _MODULE_FILE(module, packDirs) if module else None
         if path:
             mtime = os.stat(path).st_mtime
             if mtime > since:
@@ -63,9 +60,11 @@ def SEND_CLIENT_MSG(msg):
     gui.set_left_corner_notify_msg(msg)
 
 def RELOAD_MOD():
-    import gui
+    result = RELOAD_CHANGED_SCRIPTS()
+    for failure in result["failed"]:
+        print(failure["traceback"])
     msg = "[Dev] Scripts reloaded successfully."
-    if not _RELOAD_MOD():
+    if not result["updated"]:
         msg = "[Dev] No script updates found."
     SEND_CLIENT_MSG(msg)
 

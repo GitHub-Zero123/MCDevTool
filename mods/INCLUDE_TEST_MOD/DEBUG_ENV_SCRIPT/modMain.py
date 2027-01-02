@@ -17,8 +17,9 @@ REF = 0
 
 
 class STD_OUT_WRAPPER(object):
-    def __init__(self, baseIO):
+    def __init__(self, baseIO, autoFlush=False):
         self.baseIO = baseIO
+        self.autoFlush = autoFlush
         self.writeLock = threading.Lock()
         self._buffer = []
 
@@ -36,6 +37,8 @@ class STD_OUT_WRAPPER(object):
                     else:
                         line = part
                     self.baseIO.write("[Python] " + line)
+                    if self.autoFlush:
+                        self.baseIO.flush()
                 else:
                     self._buffer.append(part)
 
@@ -62,8 +65,13 @@ def REST_STDOUT():
 
 
 if STDIO_CAPTURE_ENABLED:
-    sys.stdout = STD_OUT_WRAPPER(sys.stdout)
-    sys.stderr = STD_OUT_WRAPPER(sys.stderr)
+    if sys.platform == "android":
+        # 安卓引擎的 sys.stdout 写进引擎自己的日志；mcdk 读的是进程的标准输出，要直接写到那里，而且它带缓冲。
+        sys.stdout = STD_OUT_WRAPPER(sys.__stdout__, True)
+        sys.stderr = STD_OUT_WRAPPER(sys.__stderr__, True)
+    else:
+        sys.stdout = STD_OUT_WRAPPER(sys.stdout)
+        sys.stderr = STD_OUT_WRAPPER(sys.stderr)
 
 
 @PRE_SERVER_LOADER_HOOK

@@ -4,11 +4,13 @@
 [![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)](https://cmake.org/)
 [![Build Test Artifacts](https://github.com/GitHub-Zero123/MCDevTool/actions/workflows/build-artifacts.yml/badge.svg)](https://github.com/GitHub-Zero123/MCDevTool/actions/workflows/build-artifacts.yml)
 [![MCP](https://img.shields.io/badge/MCP-enabled-6f42c1)](https://modelcontextprotocol.io/)
-[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](README.md)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)](README.md)
 [![Kid Studio](https://img.shields.io/badge/by-Kid%20Studio-00AEEF)](https://space.bilibili.com/396964958)
 [![License](https://img.shields.io/github/license/GitHub-Zero123/MCDevTool)](LICENSE)
 
 适用于**网易我的世界**的开发者工具包，提供创建测试世界、加载用户Mod等功能，方便开发者在脱离**mcs编辑器**的环境下离线测试Mod。
+
+Windows 之外也支持 Apple 芯片的 Mac：同一份代码、同一份 `.mcdev.json`，平台自动识别。安装和用法见 [docs/macos.md](docs/macos.md)。
 
 该工具由 [Kid Studio](https://space.bilibili.com/396964958) 成员 Zero123 创建并维护，源于网易我的世界 Mod / Addon 开发中的本地调试需求。
 
@@ -23,6 +25,7 @@
 - 支持 Shader / Material 单文件热更新，可在资源包文件变化后回到游戏前台触发增量重载。
 - 内置调试 MOD，可重定向 Python 输出、绑定热更新快捷键，并提供调试期 IPC 能力。
 - 可选启用 MCP 服务，让 AI / 自动化客户端读取日志、执行代码、分析 JSON UI、截图和点击游戏窗口。
+- AI 可直接执行游戏命令并拿到输出（`mc_command`），读取或修改时间、天气、游戏规则、玩家位置与模式等世界状态（`mc_world`），见 [docs/cli.md](docs/cli.md#游戏命令与世界状态)。
 - 提供面向 Agent 和脚本的命令行（`mcdk run` / `wait` / `call` / `stop`），用退出码报告结果；隔离会话运行在 Lane 里，可多开并在后台操作输入。
 - 支持 C++ 插件扩展 mcdk 自身：订阅生命周期事件、注册自己的 MCP 工具。插件**只从 `.mcdev.json` 的 `plugins` 显式声明加载，不扫描任何目录**。
 
@@ -134,6 +137,10 @@ MCDEV配置文件，若不存在字段将以此处默认值为基准。
     ],
     // 指定游戏exe路径(string)
     "game_executable_path": "",
+    // 仅 macOS：使用导入过的哪个游戏版本，留空用最新的(string)
+    "macos_game_version": "",
+    // 仅 macOS：画面每秒最多几帧，0 表示正在玩的窗口不限、后台启动的 30(int)
+    "macos_frame_rate": 0,
     // 生成的世界种子 若为null则随机生成(null / int)
     "world_seed": null,
     // 是否在启动时重置并新生成世界（玩法地图开发建议开启，详见下文）
@@ -296,6 +303,8 @@ mcdk stop --session a
 
 `--background` 让游戏窗口待在其他窗口之下、不抢前台和鼠标，自动化期间可以继续做自己的事。用 `mcdk --help` 查看命令和工具，`mcdk help <命令或工具>` 查看详情，完整说明见 [docs/cli.md](docs/cli.md)。不带参数的 `mcdk` 行为不变。
 
+从 VS Code 插件启动的游戏也会登记成会话（`default`），上面的命令对它同样有效：人在编辑器里开着游戏，Agent 接着操作同一局。为免误关，`mcdk stop` 要写明 `--session default` 才会结束它。
+
 隔离会话运行在 [Lane](docs/lane.md) 里：游戏的数据根目录指向工程内 `.mcdev/lanes/<会话名>`，可选只隔离包目录、隔离包和存档、或隔离整个数据目录，多开时各实例的存档与包互不冲突。删除 Lane 请用 `mcdk lane remove`，不要手动删除目录。
 
 ## MCP客户端配置
@@ -377,7 +386,7 @@ VSCode 暂不支持直接连接 SSE，需通过 `mcp-remote` 桥接，配置在 
 
 分析任务具有服务端截止时间。结果默认只保存在进程内，连续 20 分钟未访问后由下一次性能分析请求惰性回收，不进入历史记录；需要跨进程恢复或前后对比时，可在启动任务时显式选择磁盘存储。相同分析类型的任务可按稳定来源身份在服务端计算基线、候选值和差值。Markdown 和 SVG 报告仅在显式导出时写入受控目录；CPU 报告会明确区分总耗时和自耗时。
 
-Native 分析是可选能力，仅支持 Windows x64。`mcdev-tracy-bridge.dll` 必须与 `mcdk.exe` 位于同一目录；缺少或导出 API/Tracy 协议不兼容时 Native 分析将不可使用，可自行选择该功能扩展。
+Native 分析是可选能力，支持 Windows x64 和 Apple 芯片的 macOS。`mcdev-tracy-bridge.dll`（macOS 上是 `libmcdev-tracy-bridge.dylib`）必须与 mcdk 位于同一目录；缺少或导出 API/Tracy 协议不兼容时 Native 分析将不可使用，可自行选择该功能扩展。
 
 ## MCP 游戏测试工作流策略
 
@@ -440,5 +449,7 @@ mcdk stop --session a
 | [Zlib](https://zlib.net) | NBT 数据压缩与解压缩 | NBT 内部依赖 |
 | [CLI11](https://github.com/CLIUtils/CLI11) | 命令行参数解析 | Header-only |
 | [cpp-mcp](https://github.com/hkr04/cpp-mcp) | 实现 MCP 协议的服务器功能 | 魔改扩展协议 |
-| [Tracy](https://github.com/wolfpld/tracy) | Native CPU 采集、时间线与 zone 调用树解析 | 可选 Windows x64 组件，固定使用 0.11.1 |
+| [Tracy](https://github.com/wolfpld/tracy) | Native CPU 采集、时间线与 zone 调用树解析 | 可选组件（Windows x64、macOS），0.11.1 和 0.15.1 各一份，与 3.10、3.11 引擎内嵌的一致 |
 | [Capstone](https://github.com/capstone-engine/capstone) | Tracy Native 采集所需的指令解析支持 | 仅随可选 Native 组件构建 |
+| [ANGLE](https://chromium.googlesource.com/angle/angle) | 在 macOS 上用 Metal 画出引擎的 OpenGL ES 画面 | 仅 macOS，预编译库来自 [angle-builder](https://github.com/kivy/angle-builder) |
+| [ptvsd](https://github.com/microsoft/ptvsd) | macOS 上的断点调试 | 仅 macOS，4.3.2 加一个补丁 |

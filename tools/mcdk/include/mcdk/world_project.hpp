@@ -44,6 +44,11 @@ namespace mcdk {
     [[nodiscard]] bool
     deployWorldSource(const std::filesystem::path& sourcePath, const std::filesystem::path& worldPath, bool resetWorld);
 
+#ifdef __APPLE__
+    // PC 开发版存的存档，安卓引擎打不开，把数据库换成它认的写法。已经换过的不动。
+    void encodeWorldDatabase(const std::filesystem::path& worldPath);
+#endif
+
     [[nodiscard]] WorldPackManifest loadWorldPackManifest(
         const std::filesystem::path& worldSourcePath,
         MCDevTool::Addon::PackType   packType,

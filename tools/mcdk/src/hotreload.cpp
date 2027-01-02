@@ -62,7 +62,10 @@ namespace mcdk {
             while (!error && iterator != end) {
                 const auto&     entry = *iterator;
                 std::error_code entryError;
-                if (entry.is_regular_file(entryError) && entry.path().filename() == "modMain.py") {
+                if (entry.path().filename() == ".mcdev") {
+                    // 里面是隔离会话的数据目录，另一个会话启动时写进去的脚本不是这个工程的代码。
+                    iterator.disable_recursion_pending();
+                } else if (entry.is_regular_file(entryError) && entry.path().filename() == "modMain.py") {
                     mModPackageDirectoryPaths.insert(entry.path().parent_path().lexically_normal());
                 }
                 iterator.increment(error);
@@ -119,21 +122,14 @@ namespace mcdk {
 
     void
     PyReloadWatcherTask::pyPathToModuleName(const std::filesystem::path& filePath, std::string& outModuleName) const {
-        auto                  current = filePath;
-        std::filesystem::path manifestDirectory;
-        while (true) {
-            if (std::filesystem::exists(current / "manifest.json")) {
-                manifestDirectory = current;
-                break;
-            }
-            const auto parent = current.parent_path();
-            if (parent == current) {
+        // 包可能在配置的目录下面，也可能就是那个目录。
+        auto manifestDirectory = filePath;
+        while (!std::filesystem::exists(manifestDirectory / "manifest.json")) {
+            const auto parent = manifestDirectory.parent_path();
+            if (parent == manifestDirectory || mModRootDirectoryPaths.contains(manifestDirectory)) {
                 return;
             }
-            current = parent;
-            if (!mModRootDirectoryPaths.empty() && mModRootDirectoryPaths.contains(current)) {
-                return;
-            }
+            manifestDirectory = parent;
         }
 
         const auto relativePath = std::filesystem::relative(filePath, manifestDirectory);

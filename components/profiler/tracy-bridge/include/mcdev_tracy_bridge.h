@@ -10,7 +10,7 @@
 #    define MCDEV_TRACY_API __declspec(dllimport)
 #  endif
 #else
-#  define MCDEV_TRACY_API
+#  define MCDEV_TRACY_API __attribute__((visibility("default")))
 #endif
 
 #ifdef __cplusplus

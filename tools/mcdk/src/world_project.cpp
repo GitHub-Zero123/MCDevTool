@@ -4,9 +4,11 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <mcdevtool/env.h>
 #include <mcdevtool/utils.h>
@@ -239,6 +241,40 @@ namespace mcdk {
         }
         return true;
     }
+
+#ifdef __APPLE__
+    // 安卓引擎的数据库文件除了日志，开头都有四个字节的记号，后面的内容和固定的八个字节轮流异或。
+    void encodeWorldDatabase(const fs::path& worldPath) {
+        constexpr std::string_view Mark = "\x80\x1d\x30\x01";
+        constexpr std::string_view Key  = "88329851";
+        if (!fs::is_directory(worldPath / "db")) {
+            return;
+        }
+        for (const auto& entry : fs::directory_iterator(worldPath / "db")) {
+            const auto name = entry.path().filename().string();
+            if (name != "CURRENT" && !name.starts_with("MANIFEST-") && !name.ends_with(".ldb")) {
+                continue;
+            }
+            std::ifstream input(entry.path(), std::ios::binary);
+            std::string   bytes(Mark.size(), '\0');
+            input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            if (bytes == Mark) {
+                continue;
+            }
+            bytes.resize(static_cast<std::size_t>(input.gcount()));
+            bytes.append(std::istreambuf_iterator(input), {});
+            for (std::size_t index = 0; index < bytes.size(); ++index) {
+                bytes[index] ^= Key[index % Key.size()];
+            }
+            // 写完再换上去，中途断了原来的还在。
+            const auto written = worldPath / "db" / (name + ".mcdk");
+            if (!(std::ofstream(written, std::ios::binary) << Mark << bytes << std::flush)) {
+                throw std::runtime_error("写不了存档：" + MCDevTool::Utils::pathToGenericUtf8(written));
+            }
+            fs::rename(written, entry.path());
+        }
+    }
+#endif
 
     WorldPackManifest loadWorldPackManifest(
         const fs::path&            worldSourcePath,

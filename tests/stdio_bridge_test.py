@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the stdio proxy against a local fake MCP backend, without launching Minecraft."""
 
+import platform
 import json
 import os
 import subprocess
@@ -101,7 +102,7 @@ def main():
     assert [reply["id"] for reply in replies] == list(range(1, len(requests) + 1))
     results = [reply["result"] for reply in replies]
     names = {tool["name"] for tool in results[1]["tools"]}
-    assert len(names) == 11 and {"mc_input", "mc_profiler", "capture_game_window"} <= names
+    assert len(names) == 13 and {"mc_input", "mc_profiler", "capture_game_window"} <= names
     for index in (2, 3, 4, 7):
         assert results[index] == RESULT, "image, text and structured content must pass through unchanged"
     assert results[5] == FAILURE, "backend tool errors must remain unchanged"
@@ -118,7 +119,8 @@ def main():
     print("PASS: tool catalog / forwarding / large image and logs / backend errors / offline recovery / plugin tools")
 
 
-PLATFORM_KEY = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux") + ".x86_64"
+ARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+PLATFORM_KEY = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux") + "." + ARCH
 
 DECLARED_TOOL = {
     "name": "demo_count_entities",
@@ -174,7 +176,7 @@ def check_declared_tools(binary):
         )
         tools = json.loads(completed.stdout.splitlines()[0])["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        assert len(tools) == 12, f"11 个内置 + 1 个声明式，实际 {len(tools)}"
+        assert len(tools) == 14, f"13 个内置 + 1 个声明式，实际 {len(tools)}"
         assert DECLARED_TOOL["name"] in by_name, "plugin.json 声明的工具没进 tools/list"
         # 清单里写的就是列出来的，不经任何改写。
         assert by_name[DECLARED_TOOL["name"]] == DECLARED_TOOL

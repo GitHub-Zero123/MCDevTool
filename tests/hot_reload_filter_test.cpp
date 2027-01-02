@@ -62,6 +62,8 @@ int main() {
 
     const auto firstModRoot  = addonRoot / "B" / "FirstMod";
     const auto secondModRoot = addonRoot / "B" / "SecondMod";
+    const auto laneModRoot   = addonRoot / ".mcdev" / "lanes" / "a" / "DebugMod";
+    touch(laneModRoot / "modMain.py");
     touch(firstModRoot / "modMain.py");
     touch(secondModRoot / "modMain.py");
 
@@ -98,7 +100,8 @@ int main() {
             !task.shouldWatchFile(addonRoot / "B" / "NoModMain" / "helper.py"),
             "Python directory without modMain.py"
         )
-        && expect(!task.shouldWatchFile(firstModRoot / "client" / "config.json"), "Non-Python Mod package file");
+        && expect(!task.shouldWatchFile(firstModRoot / "client" / "config.json"), "Non-Python Mod package file")
+        && expect(!task.shouldWatchFile(laneModRoot / "modMain.py"), "Mod package inside the data folder of a session");
 
     passed = expect(hotReloadResourcePacks.size() == 1, "Only hot-reload-enabled resource pack is collected") && passed;
     passed = expect(containsPath(hotReloadResourcePacks, enabledResourceRoot), "Enabled resource pack is collected")
@@ -112,6 +115,22 @@ int main() {
         passed = expect(containsPath(paths, enabledResourceRoot / subdir), "Enabled resource directory is collected")
               && passed;
         passed = expect(!containsPath(paths, disabledResourceRoot / subdir), "Disabled resource directory is excluded")
+              && passed;
+    }
+
+    // 配置的目录是包的上级，或者就是包。
+    touch(addonRoot / "B" / "manifest.json");
+    for (const auto& configured : {addonRoot, addonRoot / "B"}) {
+        std::vector<std::string> reloaded;
+        TestPyReloadWatcherTask  watcher;
+        watcher.setModDirs(std::vector<fs::path>{configured});
+        watcher.setHotReloadAction([&reloaded](const mcdk::ReloadNames& names) { reloaded = names; });
+        watcher.onFileChanged(firstModRoot / "client" / "system.py");
+        watcher.onHotReloadTriggered();
+        passed = expect(
+                     reloaded == std::vector<std::string>{"FirstMod.client.system"},
+                     "Changed file becomes the name of its module"
+                 )
               && passed;
     }
 

@@ -17,6 +17,8 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "uuid.lib")
+#elif defined(__APPLE__)
+#include "window_capture.h"
 #endif
 #include <iostream>
 #include <memory>
@@ -228,9 +230,7 @@ namespace MCDevTool::Style {
         return true;
     }
 
-#else
-    bool applyStyleToMinecraftWindow(int pid, const StyleConfig& config) = delete;
-#endif
+#endif // _WIN32，macOS 的实现在 src/macos/window_style.cpp
 
     MinecraftWindowStyler::MinecraftWindowStyler(int pid, const StyleConfig& config) : mPid(pid), mConfig(config) {}
 
@@ -250,9 +250,14 @@ namespace MCDevTool::Style {
         mThread   = std::thread([this]() {
             unsigned int tick = 0;
             while (!mStopFlag.load()) {
-                if (tick % 10 == 0 && applyStyleToMinecraftWindow(mPid, mConfig)) {
-                    // 成功应用样式
-                    onStyleApplied();
+                try {
+                    if (tick % 10 == 0 && applyStyleToMinecraftWindow(mPid, mConfig)) {
+                        // 成功应用样式
+                        onStyleApplied();
+                        return;
+                    }
+                } catch (const std::exception& exception) {
+                    std::cerr << "[Style] 窗口样式没有生效：" << exception.what() << '\n';
                     return;
                 }
                 tick++;
@@ -285,8 +290,12 @@ namespace MCDevTool::Style {
             return "The Minecraft window was not found for this process id. The game may not have started yet, may "
                    "have exited, or the tracked process id is stale. Check the game process before retrying.";
         case CaptureError::WindowMinimized:
+#ifdef __APPLE__
+            return "The Minecraft window is minimized and draws no new frames; restore the window and retry.";
+#else
             return "The Minecraft window is minimized. Windows Graphics Capture cannot capture a window with no "
                    "composed content; restore the window and retry.";
+#endif
         case CaptureError::CaptureUnavailable:
             return "Windows Graphics Capture is unavailable. It needs Windows 10 1809 or later and may be disabled "
                    "by policy; a locked session or a disconnected remote desktop also yields no frames. Stop using "
@@ -316,6 +325,8 @@ namespace MCDevTool::Style {
             return std::unexpected{CaptureError::WindowMinimized};
         }
         return Detail::captureWindowJpeg(hwnd, options);
+#elif defined(__APPLE__)
+        return Detail::captureGameJpeg(pid, options);
 #else
         (void)pid;
         (void)options;
@@ -323,6 +334,7 @@ namespace MCDevTool::Style {
 #endif
     }
 
+#ifndef __APPLE__ // macOS 的实现在 src/macos/window_style.cpp
     bool triggerMinecraftUiReloadShortcut(int pid) {
 #ifdef _WIN32
         HWND hwnd = MCDevTool::Detail::findMinecraftWindow(static_cast<DWORD>(pid));
@@ -353,4 +365,5 @@ namespace MCDevTool::Style {
         return false;
 #endif
     }
+#endif
 } // namespace MCDevTool::Style

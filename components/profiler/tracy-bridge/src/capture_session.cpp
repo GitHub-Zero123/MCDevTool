@@ -1,39 +1,15 @@
 #include "capture_session.hpp"
 
-#include <algorithm>
-#include <chrono>
-#include <memory>
 #include <stdexcept>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
-#include "TracyFileWrite.hpp"
-#include "TracyMemory.hpp"
-#include "TracyProtocol.hpp"
-#include "TracySysUtil.hpp"
-#include "TracyWorker.hpp"
-#include "result_builder.hpp"
+#include "capture.hpp"
 
 namespace mcdev::tracy_bridge {
 namespace {
-
-using Clock = std::chrono::steady_clock;
-constexpr std::int64_t MaximumCaptureMemoryBytes = 512ll * 1024 * 1024;
-
-std::string handshakeError(std::uint8_t status) {
-    switch (status) {
-    case tracy::HandshakeProtocolMismatch:
-        return "The game uses an incompatible Tracy protocol version (expected 0.11.1)";
-    case tracy::HandshakeNotAvailable:
-        return "The game Tracy endpoint is already connected to another profiler";
-    case tracy::HandshakeDropped:
-        return "The game disconnected during the Tracy handshake";
-    default:
-        return {};
-    }
-}
 
 std::string tracePathForTracy(const std::string& utf8Path) {
 #ifdef _WIN32
@@ -124,58 +100,19 @@ std::string CaptureSession::error() const {
 
 void CaptureSession::run() noexcept {
     try {
-        const auto physicalMemory = static_cast<std::int64_t>(tracy::GetPhysicalMemorySize());
-        const auto requestedMemoryLimit = static_cast<std::int64_t>(options_.memoryLimitPercent)
-            * physicalMemory / 100;
-        const auto memoryLimit = std::min(requestedMemoryLimit, MaximumCaptureMemoryBytes);
-        tracy::Worker worker(options_.address.c_str(), options_.port, memoryLimit);
-        const auto connectStarted = Clock::now();
-        while (!worker.HasData()) {
-            if (stopRequested_.load(std::memory_order_relaxed)) {
-                worker.Disconnect();
-                throw std::runtime_error("Native profile capture was cancelled before connecting");
+        options_.tracePath = tracePathForTracy(options_.tracePath);
+        // The game refuses a server of another protocol during the handshake, then the next one tries.
+        for (auto* const capture : {tracy_69::capture, tracy_83::capture}) {
+            auto result = capture(options_, stopRequested_, status_);
+            if (!result) continue;
+            {
+                std::lock_guard lock(valueMutex_);
+                result_ = std::move(*result);
             }
-            const auto error = handshakeError(worker.GetHandshakeStatus());
-            if (!error.empty()) {
-                worker.Disconnect();
-                throw std::runtime_error(error);
-            }
-            if (Clock::now() - connectStarted >= std::chrono::seconds(15)) {
-                worker.Disconnect();
-                throw std::runtime_error("Timed out while connecting to the game Tracy endpoint");
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            status_.store(Status::Completed, std::memory_order_release);
+            return;
         }
-
-        status_.store(Status::Capturing, std::memory_order_release);
-        const auto capturedAt = Clock::now();
-        while (worker.IsConnected()) {
-            if (stopRequested_.load(std::memory_order_relaxed)
-                || Clock::now() - capturedAt >= std::chrono::seconds(options_.maximumSeconds)) {
-                worker.Disconnect();
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        const auto completedAt = Clock::now();
-        status_.store(Status::Finalizing, std::memory_order_release);
-
-        const auto tracePath = tracePathForTracy(options_.tracePath);
-        auto file = std::unique_ptr<tracy::FileWrite>(
-            tracy::FileWrite::Open(tracePath.c_str(), tracy::FileCompression::Zstd, 3, 2)
-        );
-        if (!file) throw std::runtime_error("Unable to create the temporary Tracy capture file");
-        worker.Write(*file, false);
-        file->Finish();
-
-        const double capturedSeconds = std::chrono::duration<double>(completedAt - capturedAt).count();
-        const bool memoryLimitHit = tracy::memUsage.load(std::memory_order_relaxed) >= memoryLimit;
-        std::string result = buildResultJson(worker, capturedSeconds, options_.maximumZones, memoryLimitHit);
-        {
-            std::lock_guard lock(valueMutex_);
-            result_ = std::move(result);
-        }
-        status_.store(Status::Completed, std::memory_order_release);
+        fail("The game uses a Tracy version that is not supported (supported: 0.11.1, 0.15)");
     } catch (const std::exception& error) {
         fail(error.what());
     } catch (...) {

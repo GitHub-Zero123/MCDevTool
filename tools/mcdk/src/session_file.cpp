@@ -12,16 +12,10 @@
 #include <mcdevtool/utils.h>
 #include <nlohmann/json.hpp>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <mcdevtool/detail/socket_compat.h>
+#ifndef _WIN32
+#include <libproc.h>
+#include <unistd.h>
 #endif
 
 namespace mcdk {
@@ -41,7 +35,20 @@ namespace mcdk {
             }
             return (static_cast<std::uint64_t>(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
         }
+#else
+        // 进程不存在时为 0。
+        std::uint64_t processStartTime(int pid) {
+            proc_bsdinfo info{};
+            if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) {
+                return 0;
+            }
+            return info.pbi_start_tvsec * 1000000 + info.pbi_start_tvusec;
+        }
 #endif
+
+        fs::path stopRequestPath(const fs::path& projectRoot, std::string_view name) {
+            return sessionsDirectory(projectRoot) / (std::string(name) + ".stop");
+        }
 
         void ensureSessionsDirectory(const fs::path& directory) {
             fs::create_directories(directory);
@@ -169,6 +176,19 @@ namespace mcdk {
     }
 
     std::uint64_t currentProcessStartTime() { return processStartTime(GetCurrentProcess()); }
+#else
+    bool isSessionAlive(const SessionRecord& record) {
+        const auto started = processStartTime(static_cast<int>(record.mcdkPid));
+        return started != 0 && started == record.mcdkStartTime;
+    }
+
+    std::uint64_t currentProcessStartTime() { return processStartTime(::getpid()); }
+#endif
+
+    bool startedByEditor(const SessionRecord& record) {
+        const auto launch = Json::parse(record.launch, nullptr, false);
+        return launch.is_object() && launch.value("startedBy", Json()) == "editor";
+    }
 
     int allocateLocalPort(const std::string& host) {
         WSADATA data{};
@@ -195,11 +215,81 @@ namespace mcdk {
         }
         return port;
     }
-#else
-    bool          isSessionAlive(const SessionRecord&) { return false; }
-    std::uint64_t currentProcessStartTime() { return 0; }
-    int           allocateLocalPort(const std::string&) { throw std::runtime_error("当前平台不支持自动分配端口"); }
+
+    bool isLocalPortFree(int port) {
+        WSADATA data{};
+        if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+            throw std::runtime_error("WSAStartup failed");
+        }
+        const auto inUse = [](const SOCKET socket, const auto& address) {
+            if (socket == INVALID_SOCKET) {
+                return false; // 系统没有打开这种协议
+            }
+#ifndef _WIN32
+            // 刚关闭的连接还会占着端口一阵子，不妨碍监听。
+            const int reuse = 1;
+            setsockopt(static_cast<int>(socket), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 #endif
+            const bool taken = bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0
+                            && WSAGetLastError() == WSAEADDRINUSE;
+            closesocket(socket);
+            return taken;
+        };
+        bool free = true;
+        for (const auto host : {std::uint32_t{INADDR_LOOPBACK}, std::uint32_t{INADDR_ANY}}) {
+            sockaddr_in address{};
+            address.sin_family      = AF_INET;
+            address.sin_port        = htons(static_cast<std::uint16_t>(port));
+            address.sin_addr.s_addr = htonl(host);
+            free                    = free && !inUse(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), address);
+        }
+        for (const auto& host : {in6addr_loopback, in6addr_any}) {
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            address.sin6_port   = htons(static_cast<std::uint16_t>(port));
+            address.sin6_addr   = host;
+            free                = free && !inUse(::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP), address);
+        }
+        WSACleanup();
+        return free;
+    }
+
+    std::string localConnectAddress(const std::string& listenAddress) {
+        return listenAddress == "0.0.0.0" ? "127.0.0.1" : listenAddress;
+    }
+
+    std::string reserveSessionName(const fs::path& projectRoot, std::string_view base, std::string launch) {
+        const auto directory = sessionsDirectory(projectRoot);
+        ensureSessionsDirectory(directory);
+        SessionRecord record;
+        record.state         = SessionStateStarted;
+        record.mcdkStartTime = currentProcessStartTime();
+        record.launch        = std::move(launch);
+#ifdef _WIN32
+        record.mcdkPid = GetCurrentProcessId();
+#else
+        record.mcdkPid = static_cast<std::uint32_t>(::getpid());
+#endif
+        for (int number = 1;; ++number) {
+            record.name         = std::string(base) + (number == 1 ? "" : "-" + std::to_string(number));
+            const auto path     = sessionRecordPath(projectRoot, record.name);
+            const auto existing = readSessionRecord(path);
+            if (!existing || !isSessionAlive(*existing)) {
+                writeSessionRecord(path, record);
+                return record.name;
+            }
+        }
+    }
+
+    void requestSessionStop(const fs::path& projectRoot, std::string_view name) {
+        ensureSessionsDirectory(sessionsDirectory(projectRoot));
+        std::ofstream(stopRequestPath(projectRoot, name), std::ios::trunc);
+    }
+
+    bool takeSessionStopRequest(const fs::path& projectRoot, std::string_view name) {
+        std::error_code ignored;
+        return fs::remove(stopRequestPath(projectRoot, name), ignored);
+    }
 
     std::string effectiveSessionState(const SessionRecord& record) {
         if (record.state != SessionStateExited && !isSessionAlive(record)) {
@@ -229,6 +319,15 @@ namespace mcdk {
             ++mRecord.readyCount;
         }
         mRecord.state = state;
+        if (mStarted) {
+            flush();
+        }
+    }
+
+    void SessionRecordWriter::clearMcpPort() {
+        const std::scoped_lock lock(mMutex);
+        mRecord.mcpHost.clear();
+        mRecord.mcpPort = 0;
         if (mStarted) {
             flush();
         }

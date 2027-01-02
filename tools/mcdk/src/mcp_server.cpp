@@ -15,8 +15,10 @@
 #include <mcdk/log_query.hpp>
 #include <mcdk/runtime/mcp_tool_registry.hpp>
 #include <mcdk/mcp_tool_definitions.hpp>
+#include <mcdk/mc_command_mcp.hpp>
 #include <mcdk/mc_input_mcp.hpp>
 #include <mcdk/mc_profiler_mcp.hpp>
+#include <mcdk/mc_world_mcp.hpp>
 #include <mcdk/jsonui_debugger.hpp>
 #include <mcdk/jsonui_reload_support.hpp>
 #include <nlohmann/json.hpp>
@@ -87,6 +89,7 @@ namespace mcdk {
         SimpleHandler                reloadUiHandler;    // 重载 UI definition 处理器
         ToolResultHandler            reloadScriptsHandler;
         MCDevTool::Input::TurnHandler turnHandler;
+        mc_game::Requester            gameRequester;
         // The process id is published after server startup and read by HTTP worker threads.
         std::atomic<int>             mcPid = 0;
 
@@ -121,6 +124,7 @@ namespace mcdk {
         void setReloadUiHandler(SimpleHandler handler) { reloadUiHandler = std::move(handler); }
         void setReloadScriptsHandler(ToolResultHandler handler) { reloadScriptsHandler = std::move(handler); }
         void setTurnHandler(MCDevTool::Input::TurnHandler handler) { turnHandler = std::move(handler); }
+        void setGameRequester(mc_game::Requester requester) { gameRequester = std::move(requester); }
         void setMinecraftProcessId(int pid) { mcPid.store(pid, std::memory_order_relaxed); }
         int  getMinecraftProcessId() const { return mcPid.load(std::memory_order_relaxed); }
 
@@ -650,6 +654,22 @@ namespace mcdk {
             );
         }
 
+        // 执行命令与读写世界状态
+        void initWorldTools() {
+            bindBuiltinTool(
+                mcp_tool_definitions::buildMcCommandTool(),
+                [this](const nlohmann::json& params, const std::string&) -> nlohmann::json {
+                    return mc_command_mcp::handleRequest(gameRequester, params);
+                }
+            );
+            bindBuiltinTool(
+                mcp_tool_definitions::buildMcWorldTool(),
+                [this](const nlohmann::json& params, const std::string&) -> nlohmann::json {
+                    return mc_world_mcp::handleRequest(gameRequester, params);
+                }
+            );
+        }
+
         // 把全部内置工具注册进注册表。幂等，重复调用是空操作。
         // 调用方应在插件注册之前调用它，使内置工具先占位、重名能被检出。
         void registerBuiltinTools() {
@@ -664,6 +684,7 @@ namespace mcdk {
             initGameTools();
             initReloadScriptsTool();
             initGameWindowTools();
+            initWorldTools();
         }
 
         // 启动MCP服务器
@@ -751,6 +772,8 @@ namespace mcdk {
     }
 
     void MCPServer::setTurnHandler(MCDevTool::Input::TurnHandler handler) { mImpl->setTurnHandler(std::move(handler)); }
+
+    void MCPServer::setGameRequester(mc_game::Requester requester) { mImpl->setGameRequester(std::move(requester)); }
 
     void MCPServer::setMinecraftProcessId(int processId) { mImpl->setMinecraftProcessId(processId); }
 

@@ -2,9 +2,11 @@
 import mod.server.extraServerApi as serverApi
 import mod.client.extraClientApi as clientApi
 from .Config import GET_DEBUG_IPC_PORT
+from . import WorldControl
 import socket
 import threading
 import json
+import sys
 import traceback
 
 def U16_BE(b):
@@ -21,6 +23,7 @@ def U32_BE(b):
 
 IPC_JSON_REQUEST_TYPE = 100
 IPC_JSON_RESPONSE_TYPE = 101
+IPC_JSON_EVENT_TYPE = 102
 
 
 def _U16_BE_BYTES(v):
@@ -100,7 +103,11 @@ class IPCSystem:
     def start(self):
         if self.sock or not self.port:
             return
-        threading.Thread(target=self._threadListenLoop).start()
+        listener = threading.Thread(target=self._threadListenLoop)
+        # 断点会停住所有正在执行模组代码的线程。这个线程要继续和 mcdk 通信，所以让调试器跳过它。
+        listener.pydev_do_not_trace = True
+        listener.is_pydev_daemon_thread = True
+        listener.start()
 
     def close(self):
         sock = None
@@ -115,7 +122,7 @@ class IPCSystem:
         with self.mLock:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock = self.sock
-        sock.connect(("localhost", self.port))
+        sock.connect(("127.0.0.1", self.port))
         sock.settimeout(0.05)
         print("[IPCSystem] 已连接到调试服务器，端口：" + str(self.port))
         # [2B TypeID][4B DataLength][Data]
@@ -123,7 +130,11 @@ class IPCSystem:
             # type: (socket.socket, int) -> bytearray
             buf = bytearray()
             while len(buf) < length:
-                more = sock.recv(length - len(buf))
+                try:
+                    more = sock.recv(length - len(buf))
+                except socket.timeout:
+                    # 一个包可能分几次到，已经收到的部分不能丢，否则后面全部错位。
+                    continue
                 if not more:
                     raise EOFError("Socket closed before receiving all data")
                 buf.extend(more)
@@ -134,8 +145,6 @@ class IPCSystem:
                 typeID = U16_BE(header[0:2])
                 dataLength = U32_BE(header[2:6])
                 data = _recvAll(sock, dataLength)
-            except socket.timeout:
-                continue
             except EOFError:
                 break
             except socket.error:
@@ -153,7 +162,13 @@ class IPCSystem:
             else:
                 print("[IPCSystem] 未知的TypeID数据包：" + str(typeID))
         with self.mLock:
-            self.sock = None
+            # 重载存档时是 close() 主动断开的，新连接可能已经建好，不能清掉它。
+            lost = self.sock is sock
+            if lost:
+                self.sock = None
+        if lost:
+            # mcdk 不在了，不能让游戏一直停在断点上，否则它收到退出请求也不会存档退出。
+            RELEASE_DEBUGGER()
         print("[IPCSystem] 连接已关闭")
 
     def _sendJsonResponse(self, requestId, ok=True, result=None, error=None):
@@ -503,6 +518,17 @@ def JSON_RELOAD_SCRIPTS(params, callback):
         })
 
 
+def RELEASE_DEBUGGER():
+    # 撤掉断点，放开停住的线程。可以在通信线程里直接执行。
+    getattr(sys, "_mcdk_debugger_release", lambda: None)()
+
+
+def JSON_RELEASE_DEBUGGER(params, callback):
+    # 游戏停在断点时不处理退出请求，mcdk 结束游戏前先让它跑起来。
+    RELEASE_DEBUGGER()
+    callback({})
+
+
 def JSON_PING(params, callback):
     callback({
         "pong": True,
@@ -529,19 +555,38 @@ _IPCSYSTEM.updateHandlers(
 _IPCSYSTEM.updateJsonHandlers(
     {
         "ping": JSON_PING,
+        "release_debugger": JSON_RELEASE_DEBUGGER,
         "execute_code": JSON_EXECUTE_CODE,
         "reload_scripts": JSON_RELOAD_SCRIPTS,
+        "mc_command": WorldControl.JSON_MC_COMMAND,
+        "mc_world": WorldControl.JSON_MC_WORLD,
     }
 )
+
+def SEND_EVENT(name, **data):
+    # 游戏主动通知 mcdk，不等回复。
+    data["event"] = name
+    return _IPCSYSTEM.sendPacket(IPC_JSON_EVENT_TYPE, json.dumps(data))
 
 def ON_CLIENT_INIT():
     global _CL_GAME_COMP
     _CL_GAME_COMP = clientApi.GetEngineCompFactory().CreateGame(clientApi.GetLevelId())
-    _IPCSYSTEM.start()
+    # 连上 mcdk 就算“已进入存档”。引擎这时还要在加载画面里停几秒，按键无效，截图也看不到世界，
+    # 所以等游戏界面出来再连。没有等到就过一阵再连，不至于一直不就绪。
+    from .QuModLibs.Systems.Loader.Client import LoaderSystem
+    LoaderSystem.getSystem().nativeStaticListen("UiInitFinished", _ON_UI_READY)
+    _CL_GAME_COMP.AddTimer(20.0, _ON_UI_READY)
+
+def _ON_UI_READY(_=None):
+    if _CL_GAME_COMP:
+        _IPCSYSTEM.start()
 
 def ON_CLIENT_EXIT():
+    global _CL_GAME_COMP
+    _CL_GAME_COMP = None
     _IPCSYSTEM.close()
 
 def ON_SERVER_INIT():
     global _SR_GAME_COMP
     _SR_GAME_COMP = serverApi.GetEngineCompFactory().CreateGame(serverApi.GetLevelId())
+    WorldControl.ON_SERVER_INIT(_SR_GAME_COMP)

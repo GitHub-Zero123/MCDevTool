@@ -77,7 +77,14 @@ try:
         'failed': [],
         'unsupported': False,
     }
-    if not hasattr(clientlevel, 'reload_one_material_file'):
+    if __import__('sys').platform == 'android' and hasattr(clientlevel, 'reload_all_materials'):
+        # On this engine the one-file call answers True without doing anything; reload every material at once.
+        result['attempted'] = len(_material_paths)
+        if clientlevel.reload_all_materials(False):
+            result['reloaded'] = len(_material_paths)
+        else:
+            result['failed'] = [{'material': path, 'error': 'reload_all_materials returned False'} for path in _material_paths]
+    elif not hasattr(clientlevel, 'reload_one_material_file'):
         result['ok'] = False
         result['unsupported'] = True
         result['error'] = 'clientlevel.reload_one_material_file is not available; material hot reload requires MC 3.9 or newer.'

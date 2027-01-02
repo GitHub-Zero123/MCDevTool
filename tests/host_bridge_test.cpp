@@ -58,7 +58,7 @@ namespace {
         return true;
     }
 
-    bool sendFrame(SOCKET socket, const nlohmann::json& message) {
+    std::string encodeFrame(const nlohmann::json& message) {
         const auto payload = message.dump();
         const auto length  = static_cast<std::uint32_t>(payload.size());
         const std::array<char, 4> header{
@@ -67,7 +67,12 @@ namespace {
             static_cast<char>((length >> 8) & 0xff),
             static_cast<char>(length & 0xff),
         };
-        return sendExact(socket, header.data(), header.size()) && sendExact(socket, payload.data(), payload.size());
+        return std::string(header.data(), header.size()) + payload;
+    }
+
+    bool sendFrame(SOCKET socket, const nlohmann::json& message) {
+        const auto frame = encodeFrame(message);
+        return sendExact(socket, frame.data(), frame.size());
     }
 
     nlohmann::json receiveFrame(SOCKET socket) {
@@ -160,15 +165,11 @@ int main() {
             initialize["params"]["mcdk"].value("version", "") == std::string(mcdk::kVersion),
             "initialize reports the mcdk version"
         ));
-        record(sendFrame(
-            client,
-            {{"jsonrpc", "2.0"}, {"id", initialize["id"]}, {"result", {{"protocolVersion", 1}}}}
-        ));
-
-        record(sendFrame(
-            client,
-            {{"jsonrpc", "2.0"}, {"id", "host:disabled"}, {"method", "game/probe"}, {"params", {}}}
-        ));
+        // 应答和第一个请求一次发出：两者落在同一次读取里时，请求也不能丢。
+        const auto opening =
+            encodeFrame({{"jsonrpc", "2.0"}, {"id", initialize["id"]}, {"result", {{"protocolVersion", 1}}}})
+            + encodeFrame({{"jsonrpc", "2.0"}, {"id", "host:disabled"}, {"method", "game/probe"}, {"params", {}}});
+        record(sendExact(client, opening.data(), opening.size()));
         const auto disabled = receiveFrame(client);
         record(expect(
             disabled["error"]["data"].value("code", "") == "DEBUG_CAPABILITY_DISABLED",
